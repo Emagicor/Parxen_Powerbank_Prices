@@ -251,6 +251,8 @@ a { color: inherit; }
 .matrix .sticky-col { position: sticky; left: 0; z-index: 1; background: var(--surface); border-right: 1px solid var(--border); min-width: 190px; }
 .matrix thead .sticky-col { z-index: 3; background: var(--surface-2); }
 .matrix tbody tr:hover > * { background: var(--surface-2); }
+.hint.hint-text { display: block; line-height: 1.6; }
+.matrix tbody tr.in-batch > .sticky-col { box-shadow: inset 3px 0 0 var(--accent); background: var(--accent-soft); }
 .th-wrap { display: flex; align-items: flex-end; justify-content: space-between; gap: 8px; }
 .sticky-col .th-wrap { align-items: center; }
 .rc { margin: 0; flex: none; }
