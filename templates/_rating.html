@@ -1,7 +1,8 @@
-{# Flipkart star rating for one product: r = {"stars", "ratings", "reviews", "at"} or none #}
+{# Flipkart star rating for one product: r = {"stars", "ratings", "reviews", "at"} or none.
+   One compact line, Flipkart's own convention: ★ 4.1 (419) · 80 reviews #}
 {% macro rating(r) -%}
-{%- if r is none -%}<span class="th-rating rt-none">Rating not read yet</span>
-{%- elif r.stars is none -%}<span class="th-rating rt-none" title="Read {{ r.at }}">No ratings yet</span>
-{%- else -%}<span class="th-rating" title="Flipkart rating, read {{ r.at }}"><b>{{ '%.1f'|format(r.stars) }}★</b> {{ r.ratings|count }} ratings · {{ r.reviews|count }} reviews</span>
+{%- if r is none -%}<span class="th-rating rt-none"><span class="rt-star" aria-hidden="true">★</span>Rating pending</span>
+{%- elif r.stars is none -%}<span class="th-rating rt-none" title="Flipkart shows no ratings for this listing yet · read {{ r.at|when }}"><span class="rt-star" aria-hidden="true">★</span>No ratings yet</span>
+{%- else -%}{% set s = '%.1f'|format(r.stars) %}<span class="th-rating" title="{{ s }} out of 5 from {{ r.ratings|count }} ratings and {{ r.reviews|count }} reviews on Flipkart · read {{ r.at|when }}"><span class="rt-star" aria-hidden="true">★</span><b>{{ s }}</b><span class="sr"> out of 5 from</span><span>({{ r.ratings|count }})</span><span class="sr"> ratings,</span><span class="rt-sep" aria-hidden="true">·</span><span>{{ r.reviews|count }} reviews</span></span>
 {%- endif -%}
 {%- endmacro %}

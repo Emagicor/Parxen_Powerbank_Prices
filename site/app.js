@@ -59,9 +59,16 @@
     const cOther = pins.filter(p => !p.metro && !p.capital && !p.district).length;
 
     const num = n => Number(n || 0).toLocaleString('en-IN');
-    const ratingHtml = r => !r ? '<span class="th-rating rt-none">Rating not read yet</span>'
-      : r.stars == null ? `<span class="th-rating rt-none" title="Read ${esc(r.at)}">No ratings yet</span>`
-      : `<span class="th-rating" title="Flipkart rating, read ${esc(r.at)}"><b>${Number(r.stars).toFixed(1)}★</b> ${num(r.ratings)} ratings · ${num(r.reviews)} reviews</span>`;
+    const star = '<span class="rt-star" aria-hidden="true">★</span>';
+    const ratingHtml = r => {
+      if (!r) return `<span class="th-rating rt-none">${star}Rating pending</span>`;
+      const when = esc((r.at || '').slice(0, 16));
+      if (r.stars == null) return `<span class="th-rating rt-none" title="Flipkart shows no ratings for this listing yet · read ${when}">${star}No ratings yet</span>`;
+      const s = Number(r.stars).toFixed(1);
+      return `<span class="th-rating" title="${s} out of 5 from ${num(r.ratings)} ratings and ${num(r.reviews)} reviews on Flipkart · read ${when}">${star}<b>${s}</b>`
+        + `<span class="sr"> out of 5 from</span><span>(${num(r.ratings)})</span><span class="sr"> ratings,</span>`
+        + `<span class="rt-sep" aria-hidden="true">·</span><span>${num(r.reviews)} reviews</span></span>`;
+    };
 
     const head = d.products.map(p => `
       <th scope="col"><div class="th-wrap"><span>
