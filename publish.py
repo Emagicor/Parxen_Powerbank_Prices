@@ -34,7 +34,8 @@ def write_files():
         "generated_at": db.now(),
         "kpi": data["kpi"],
         "products": [{"id": q, "name": n, "url": data["urls"][q], "ok": by_id[q]["ok"],
-                      "n": by_id[q]["n"], "pct": by_id[q]["pct"]} for q, n in data["products"]],
+                      "n": by_id[q]["n"], "pct": by_id[q]["pct"], "rating": data["ratings"].get(q)}
+                     for q, n in data["products"]],
         "pins": [{"pin": p, **data["pin_info"][p], "ok": data["row_ok"][p]} for p in data["pins"]],
         # cells[pincode][product_id] = [status, delivery text, cod, Flipkart location, checked at]
         "cells": {},

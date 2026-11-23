@@ -1,5 +1,6 @@
 {% extends "base.html" %}
 {% from "_icons.html" import icon, status_cell %}
+{% from "_rating.html" import rating %}
 {% block title %}Overview{% endblock %}
 {% block content %}
 {% set k = data.kpi %}
@@ -59,7 +60,12 @@
         <span class="mono"><b class="p-done">{{ run.done }}</b> / {{ run.total }} checks · <span class="p-eta">estimating time left</span></span>
       </div>
       <div class="bar"><span style="width: {{ (100 * run.done / run.total) if run.total else 0 }}%"></span></div>
+      {% if batch_pins %}{% set lp = batch_pins[0] %}{% set li = data.pin_info.get(lp, {}) %}
+      <p class="hint hint-text">Latest pincode: <b>{{ li.city or lp }}</b>&nbsp;<span class="mono">{{ lp }}</span>{% if li.state %}&nbsp;· {{ li.state }}{% endif %}
+        · {{ batch_pins|length }} pincode{{ 's' if batch_pins|length != 1 }} checked so far in this batch, highlighted below (filter: <b>This batch</b>).</p>
+      {% else %}
       <p class="hint">You can leave this page. Cells update below as each pincode finishes.</p>
+      {% endif %}
     </section>
   {% endif %}
 
@@ -119,6 +125,7 @@
         {% set c_dist = data.pin_info.values()|selectattr('district')|list|length %}
         {% set c_custom = data.pin_info.values()|rejectattr('metro')|rejectattr('capital')|rejectattr('district')|list|length %}
         <button class="on" data-f="all">All <span>{{ data.pins|length }}</span></button>
+        {% if run %}<button data-f="batch">This batch <span>{{ batch_pins|length }}</span></button>{% endif %}
         <button data-f="metro">Metros <span>{{ c_metro }}</span></button>
         <button data-f="capital">State capitals <span>{{ c_cap }}</span></button>
         {% if c_dist %}<button data-f="district">Districts <span>{{ c_dist }}</span></button>{% endif %}
@@ -137,7 +144,7 @@
             {% for pid, name in data.products %}
               <th scope="col">
                 <div class="th-wrap">
-                  <span><span class="th-name">{{ name }}</span><span class="th-sub">{{ data.col_ok[pid] }}/{{ data.pins|length }} pincodes</span></span>
+                  <span><span class="th-name">{{ name }}</span>{% if data.ratings is defined %}{{ rating(data.ratings.get(pid)) }}{% endif %}<span class="th-sub">{{ data.col_ok[pid] }}/{{ data.pins|length }} pincodes</span></span>
                   {% if can_recheck %}
                   <form method="post" action="{{ url_for('recheck') }}" class="rc">
                     <input type="hidden" name="scope" value="product"><input type="hidden" name="product_id" value="{{ pid }}">
@@ -153,8 +160,8 @@
         <tbody>
         {% for pin in data.pins %}
           {% set ok = data.row_ok[pin] %}{% set info = data.pin_info[pin] %}{% set n = data.products|length %}
-          <tr data-gap="{{ 1 if ok < n else 0 }}"
-              data-kind="{{ 'metro ' if info.metro }}{{ 'capital ' if info.capital }}{{ 'district ' if info.district }}{{ 'custom' if not (info.metro or info.capital or info.district) }}"
+          <tr data-gap="{{ 1 if ok < n else 0 }}"{% if pin in batch_set %} class="in-batch"{% endif %}
+              data-kind="{{ 'metro ' if info.metro }}{{ 'capital ' if info.capital }}{{ 'district ' if info.district }}{{ 'custom ' if not (info.metro or info.capital or info.district) }}{{ 'batch' if pin in batch_set }}"
               data-key="{{ pin }} {{ info.city|lower }} {{ info.state|lower }}">
             <th class="sticky-col" scope="row">
               <div class="th-wrap">
@@ -201,8 +208,13 @@
   const q = document.getElementById('pinFilter');
   const segs = [...document.querySelectorAll('.seg button')];
   const none = document.querySelector('.no-rows');
+  const wrap = document.querySelector('.matrix-wrap');
   let kind = 'all';
-  try { kind = sessionStorage.getItem('pinKind') || 'all'; if (gaps) gaps.checked = sessionStorage.getItem('gapsOnly') === '1'; } catch (e) {}
+  try {
+    kind = sessionStorage.getItem('pinKind') || 'all';
+    if (gaps) gaps.checked = sessionStorage.getItem('gapsOnly') === '1';
+    if (q) q.value = sessionStorage.getItem('pinQuery') || '';
+  } catch (e) {}
   if (!segs.some(b => b.dataset.f === kind)) kind = 'all';
   function apply() {
     const term = (q && q.value || '').trim().toLowerCase();
@@ -215,12 +227,38 @@
     });
     segs.forEach(b => { b.classList.toggle('on', b.dataset.f === kind); b.setAttribute('aria-selected', b.dataset.f === kind); });
     if (none) none.hidden = shown > 0;
-    try { sessionStorage.setItem('pinKind', kind); sessionStorage.setItem('gapsOnly', gaps && gaps.checked ? '1' : '0'); } catch (e) {}
+    try {
+      sessionStorage.setItem('pinKind', kind);
+      sessionStorage.setItem('gapsOnly', gaps && gaps.checked ? '1' : '0');
+      sessionStorage.setItem('pinQuery', q ? q.value : '');
+    } catch (e) {}
   }
-  segs.forEach(b => b.addEventListener('click', () => { kind = b.dataset.f; apply(); }));
+  // The page reloads itself while a check runs: come back to the same spot.
+  if ('scrollRestoration' in history) history.scrollRestoration = 'manual';
+  function reloadInPlace() {
+    try {
+      sessionStorage.setItem('keepPlace', JSON.stringify({
+        y: window.scrollY, t: wrap ? wrap.scrollTop : 0, l: wrap ? wrap.scrollLeft : 0 }));
+    } catch (e) {}
+    location.reload();
+  }
+  window.reloadInPlace = reloadInPlace;
+  segs.forEach(b => b.addEventListener('click', () => {
+    kind = b.dataset.f;
+    if (kind === 'batch' && q) q.value = '';  // a leftover search would hide the batch rows
+    apply();
+  }));
   if (gaps) gaps.addEventListener('change', apply);
   if (q) q.addEventListener('input', apply);
   apply();
+  try {
+    const place = JSON.parse(sessionStorage.getItem('keepPlace'));
+    sessionStorage.removeItem('keepPlace');
+    if (place) {
+      if (wrap) { wrap.scrollTop = place.t; wrap.scrollLeft = place.l; }
+      window.scrollTo(0, place.y);
+    }
+  } catch (e) {}
 
   const prog = document.querySelector('.progress');
   if (prog) {
@@ -243,8 +281,8 @@
     setInterval(async () => {
       try {
         const r = await (await fetch('/api/runs/' + id)).json();
-        if (r.status !== 'running' && r.status !== 'stopping') return location.reload();
-        if (r.done - last >= {{ data.products|length or 1 }} ) return location.reload();
+        if (r.status !== 'running' && r.status !== 'stopping') return reloadInPlace();
+        if (r.done - last >= {{ data.products|length or 1 }} ) return reloadInPlace();
         prog.querySelector('.p-done').textContent = r.done;
         prog.querySelector('.bar span').style.width = (100 * r.done / total) + '%';
         showEta(r.done);

@@ -19,7 +19,7 @@ if __name__ == "__main__":
     s = db.get_settings()
     if s.get("schedule_scope") == "batch" and "--full" not in sys.argv:
         pairs, n = snapshot.next_batch(int(s.get("batch_size", 100)))
-        run_id, plan = checker.create_run("cli", checker.plan_for(pairs), f"Batch: {n} stalest pincodes")
+        run_id, plan = checker.create_run("cli", checker.plan_for(pairs, keep_order=True), f"Batch: {n} stalest pincodes")
     else:
         run_id, plan = checker.create_run("cli", message="Full check")
     status = checker.execute_run(run_id, plan=plan)

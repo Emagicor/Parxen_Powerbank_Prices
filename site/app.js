@@ -58,9 +58,15 @@
     const cDist = pins.filter(p => p.district).length;
     const cOther = pins.filter(p => !p.metro && !p.capital && !p.district).length;
 
+    const num = n => Number(n || 0).toLocaleString('en-IN');
+    const ratingHtml = r => !r ? '<span class="th-rating rt-none">Rating not read yet</span>'
+      : r.stars == null ? `<span class="th-rating rt-none" title="Read ${esc(r.at)}">No ratings yet</span>`
+      : `<span class="th-rating" title="Flipkart rating, read ${esc(r.at)}"><b>${Number(r.stars).toFixed(1)}★</b> ${num(r.ratings)} ratings · ${num(r.reviews)} reviews</span>`;
+
     const head = d.products.map(p => `
       <th scope="col"><div class="th-wrap"><span>
         <a class="th-name" href="${esc(p.url)}" target="_blank" rel="noopener noreferrer" title="Open on Flipkart" style="text-decoration:none">${esc(p.name)}</a>
+        ${ratingHtml(p.rating)}
         <span class="th-sub">${p.ok}/${pins.length} pincodes</span></span></div></th>`).join('');
 
     const body = pins.map(p => {

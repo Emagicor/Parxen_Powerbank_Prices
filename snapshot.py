@@ -27,8 +27,12 @@ def pct(n, d):
 def build():
     """Everything the coverage views need, computed from the latest results."""
     with db.connect() as con:
-        products = [(r["id"], r["name"], r["url"]) for r in con.execute(
-            "SELECT id, name, url FROM products WHERE active=1 ORDER BY id")]
+        prod_rows = [dict(r) for r in con.execute("SELECT * FROM products WHERE active=1 ORDER BY id")]
+        products = [(r["id"], r["name"], r["url"]) for r in prod_rows]
+        # star rating per product: None until it has been read once
+        ratings = {r["id"]: ({"stars": r["rating"], "ratings": r["ratings_count"] or 0,
+                              "reviews": r["reviews_count"] or 0, "at": r["rating_at"]}
+                             if r.get("rating_at") else None) for r in prod_rows}
         pin_rows = [dict(r) for r in con.execute(f"SELECT * FROM pincodes WHERE active=1 {PIN_ORDER}")]
         rows = [dict(r) for r in con.execute("SELECT * FROM results")]
     pids = {p for p, _, _ in products}
@@ -65,7 +69,7 @@ def build():
             (p, q) in cells and cells[(p, q)]["checked_at"] >= _days_ago(7) for q, _, _ in products)),
     }
     return {"products": [(q, n) for q, n, _ in products], "urls": {q: u for q, _, u in products},
-            "pins": pins, "pin_info": pin_info, "cells": cells, "counts": counts,
+            "ratings": ratings, "pins": pins, "pin_info": pin_info, "cells": cells, "counts": counts,
             "row_ok": row_ok, "col_ok": col_ok, "rows": rows, "by_product": by_product, "kpi": kpi}
 
 

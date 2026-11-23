@@ -17,6 +17,7 @@ import snapshot
 from snapshot import PIN_ORDER, STATUS_LABEL, pct
 
 app = Flask(__name__)
+app.config["TEMPLATES_AUTO_RELOAD"] = True  # page edits show up without restarting (and stopping a batch)
 app.secret_key = "parxen-local-only"
 
 _run_lock = threading.Lock()
@@ -58,6 +59,20 @@ def fmt_mins(m):
     return f"{m} min" if m < 90 else f"{m / 60:.1f} hours".replace(".0 ", " ")
 
 
+@app.template_filter("count")
+def fmt_count(n):
+    """Indian digit grouping, like Flipkart: 21747 -> 21,747; 123456 -> 1,23,456."""
+    s = str(int(n or 0))
+    if len(s) <= 3:
+        return s
+    head, tail = s[:-3], s[-3:]
+    parts = []
+    while len(head) > 2:
+        parts.insert(0, head[-2:])
+        head = head[:-2]
+    return ",".join(([head] if head else []) + parts + [tail])
+
+
 @app.template_filter("short_delivery")
 def short_delivery(text):
     """'Tomorrow, 11 PM' → 'Tomorrow'; 'Sunday, 22 Nov' → 'Sun 22 Nov'."""
@@ -83,13 +98,13 @@ def active_run_id():
     return rid if row and row["status"] in ("running", "stopping") else None
 
 
-def start_run(trigger, pairs=None, message=None):
+def start_run(trigger, pairs=None, message=None, keep_order=False):
     """Start a job in a background thread: the full grid, or just `pairs`
     [(pincode, product_id), ...]. Returns the run id, or None if one is running."""
     if not _run_lock.acquire(blocking=False):
         return None
     try:
-        plan = checker.plan_for(pairs) if pairs is not None else None
+        plan = checker.plan_for(pairs, keep_order) if pairs is not None else None
         run_id, plan = checker.create_run(trigger, plan, message)
     except Exception:
         _run_lock.release()
@@ -135,7 +150,7 @@ def scheduler_loop():
                         print("scheduler: skipped today, Flipkart blocked a check in the last 24 hours")
                     elif s.get("schedule_scope") == "batch":
                         pairs, n = snapshot.next_batch(int(s.get("batch_size", 100)))
-                        if pairs and start_run("schedule", pairs=pairs, message=f"Batch: {n} stalest pincodes"):
+                        if pairs and start_run("schedule", pairs=pairs, message=f"Batch: {n} stalest pincodes", keep_order=True):
                             db.set_settings({"last_scheduled_run": today})
                     elif start_run("schedule", message="Full check"):
                         db.set_settings({"last_scheduled_run": today})
@@ -174,7 +189,15 @@ def dashboard():
         last = dict(r) if r else None
     if last:
         last["duration"] = duration(last["started_at"], last["finished_at"])
-    return render_template("report.html", data=data, run=run, last=last)
+    # pincodes the running batch has finished, newest first (to show where it is)
+    batch_pins = []
+    if run:
+        with db.connect() as con:
+            batch_pins = [r["pincode"] for r in con.execute(
+                "SELECT pincode FROM results WHERE run_id=? GROUP BY pincode ORDER BY MAX(checked_at) DESC",
+                (run["id"],))]
+    return render_template("report.html", data=data, run=run, last=last,
+                           batch_pins=batch_pins, batch_set=set(batch_pins))
 
 
 @app.route("/runs/<int:run_id>")
@@ -219,6 +242,10 @@ def recheck():
     elif scope == "errors":
         pairs = [k for k, c in data["cells"].items() if c["status"] in ("ERROR", "UNKNOWN")]
         what = "failed checks"
+    elif scope == "connection":  # cells that failed because this PC was offline
+        pairs = [k for k, c in data["cells"].items()
+                 if c["status"] == "ERROR" and checker.NET_RE.search(c.get("error") or "")]
+        what = f"checks that failed while offline ({len({p for p, _ in pairs})} pincodes)"
     elif scope == "missing":  # capped at one batch so a click never starts a day-long job
         cap = int(db.get_settings().get("batch_size", 100))
         pins = [p for p in data["pins"] if any((p, q) not in data["cells"] for q in pids)][:cap]
@@ -231,7 +258,7 @@ def recheck():
         abort(400)
     if not pairs:
         flash("Nothing to re-check.", "info")
-    elif start_run("recheck", pairs=pairs, message=f"Re-check: {what}") is None:
+    elif start_run("recheck", pairs=pairs, message=f"Re-check: {what}", keep_order=(scope == "batch")) is None:
         flash("Another check is running. Try again when it finishes.", "warn")
     else:
         flash(f"Re-checking {what}: {len(pairs)} check{'s' if len(pairs) != 1 else ''}.", "ok")
@@ -278,6 +305,32 @@ def publish_now():
     return redirect(request.referrer or url_for("settings"))
 
 
+@app.post("/ratings")
+def ratings_refresh():
+    """Read every product's star rating now (uses the same one-browser lock as checks)."""
+    if not _run_lock.acquire(blocking=False):
+        flash("A check is running. Ratings are read during checks anyway (every "
+              f"{checker.RATING_EVERY} checks and after a full run).", "info")
+        return redirect(request.referrer or url_for("products"))
+
+    def work():
+        try:
+            n, total = checker.refresh_ratings()
+            print(f"ratings: {n}/{total}")
+        except Exception as e:
+            db.set_settings({"last_rating_at": db.now(), "last_rating_msg": f"Failed: {type(e).__name__}: {e}"})
+            print("ratings failed:", e)
+            return
+        finally:
+            _run_lock.release()
+        if db.get_settings().get("auto_publish", "1") == "1":
+            print("publish:", publish.publish()[1])
+
+    threading.Thread(target=work, daemon=True, name="ratings").start()
+    flash("Reading ratings from Flipkart (about half a minute). Reload to see them.", "ok")
+    return redirect(request.referrer or url_for("products"))
+
+
 # ---------------------------------------------------------------- products
 
 @app.route("/products", methods=["GET", "POST"])
@@ -305,7 +358,8 @@ def products():
                              "WHERE pincode IN (SELECT pincode FROM pincodes WHERE active=1) GROUP BY product_id"):
             cov[r["product_id"]] = {"ok": r["ok"], "n": r["n"], "pct": pct(r["ok"], r["n"])}
         items = [dict(r) for r in con.execute("SELECT * FROM products ORDER BY id")]
-    return render_template("products.html", items=items, cov=cov, last_run=bool(cov))
+    return render_template("products.html", items=items, cov=cov, last_run=bool(cov),
+                           rset=db.get_settings(), every=checker.RATING_EVERY)
 
 
 @app.post("/products/<int:pid>/<action>")
@@ -418,10 +472,10 @@ def settings():
     if request.method == "POST":
         f = request.form
         try:
-            dmin = max(1.0, float(f.get("min_delay", 2)))
-            dmax = max(dmin, float(f.get("max_delay", 5)))
+            dmin = max(0.5, float(f.get("min_delay", 0.8)))
+            dmax = max(dmin, float(f.get("max_delay", 2)))
         except ValueError:
-            dmin, dmax = 2, 5
+            dmin, dmax = 0.8, 2
         db.set_settings({
             "schedule": f.get("schedule", "off"),
             "schedule_time": f.get("schedule_time", "06:00") or "06:00",
@@ -438,8 +492,8 @@ def settings():
         n_prod = con.execute("SELECT COUNT(*) FROM products WHERE active=1").fetchone()[0]
         n_pin = con.execute("SELECT COUNT(*) FROM pincodes WHERE active=1").fetchone()[0]
     s = db.get_settings()
-    avg = (float(s.get("min_delay", 2)) + float(s.get("max_delay", 5))) / 2
-    per_pin = (12 + n_prod * (avg + 5)) / 60
+    avg = (float(s.get("min_delay", 0.8)) + float(s.get("max_delay", 2))) / 2
+    per_pin = (15 + n_prod * (avg + 1.6)) / 60  # measured: ~10 s location, ~1.5 s per page
     est_min = round(n_pin * per_pin)
     batch = int(s.get("batch_size", 100))
     est_batch = round(min(batch, n_pin) * per_pin)

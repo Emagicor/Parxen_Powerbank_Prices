@@ -1,5 +1,6 @@
 {% extends "base.html" %}
 {% from "_icons.html" import icon %}
+{% from "_rating.html" import rating %}
 {% block title %}Products{% endblock %}
 {% block content %}
 <header class="page-head">
@@ -8,6 +9,11 @@
     <h1>Products</h1>
     <p class="sub">{{ items|selectattr('active')|list|length }} of {{ items|length }} listings included in checks. Each colour or variant is its own Flipkart listing.</p>
   </div>
+  <form method="post" action="{{ url_for('ratings_refresh') }}" class="head-action">
+    <button class="btn" title="Read every product's Flipkart star rating now">{{ icon("refresh", 15) }} Refresh ratings</button>
+    <span class="hint">{% if rset.last_rating_at %}Last read {{ rset.last_rating_at|when }}{% if rset.last_rating_msg.startswith('Failed') %} · {{ rset.last_rating_msg }}{% endif %}{% else %}Not read yet{% endif %}
+      · also refreshed every {{ every }} checks and after every full run</span>
+  </form>
 </header>
 
 <form class="card add-form" method="post">
@@ -22,7 +28,7 @@
 <section class="card table-card">
   <table class="tbl">
     <thead><tr>
-      <th>Product</th><th>Flipkart ID</th>
+      <th>Product</th><th>Flipkart ID</th><th>Rating</th>
       <th class="num">Coverage{% if last_run %} <span class="th-note">latest</span>{% endif %}</th>
       <th>Status</th><th class="actions-col"><span class="sr">Actions</span></th>
     </tr></thead>
@@ -37,6 +43,7 @@
           </form>
         </td>
         <td><a class="id-link mono" href="{{ p.url }}" target="_blank" rel="noopener" title="Open on Flipkart">{{ p.pid or '—' }} {{ icon("external", 13) }}</a></td>
+        <td>{{ rating({"stars": p.rating, "ratings": p.ratings_count, "reviews": p.reviews_count, "at": p.rating_at} if p.rating_at else none) }}</td>
         <td class="num">
           {% if c %}
             <span class="cov-inline"><span class="cov-bar"><span style="width: {{ c.pct }}%"></span></span><b>{{ c.pct }}%</b><span class="muted">{{ c.ok }}/{{ c.n }}</span></span>

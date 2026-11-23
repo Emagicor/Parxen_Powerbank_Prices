@@ -60,14 +60,17 @@ DEFAULT_SETTINGS = {
     "schedule_time": "06:00",  # HH:MM, local time
     "schedule_weekday": "0",   # 0=Monday … 6=Sunday (weekly only)
     "last_scheduled_run": "",
-    "min_delay": "2",          # seconds between product page loads
-    "max_delay": "5",
+    "min_delay": "0.8",        # seconds between product page loads
+    "max_delay": "2",
     "schedule_scope": "full",  # full = whole grid each time; batch = the N stalest pincodes
     "batch_size": "100",       # pincodes per batch (about 1.5 min each with 8 products)
     "publish_mode": "off",     # off / git / vercel — how the read-only site gets updated
     "auto_publish": "1",       # publish after every check finishes
     "last_publish_at": "",
     "last_publish_msg": "",
+    "checks_since_rating": "0",  # checks done since product ratings were last read
+    "last_rating_at": "",
+    "last_rating_msg": "",
 }
 
 # Parxen listings found on Flipkart on 2026-11-20 (edit freely in the app).
@@ -154,6 +157,12 @@ def init_db(seed=True):
                          ("is_district", "INTEGER NOT NULL DEFAULT 0")):
             if col not in cols:
                 con.execute(f"ALTER TABLE pincodes ADD COLUMN {col} {ddl}")
+        # Flipkart rating per product (read from the product page; see checker.refresh_ratings)
+        cols = {r["name"] for r in con.execute("PRAGMA table_info(products)")}
+        for col, ddl in (("rating", "REAL"), ("ratings_count", "INTEGER"),
+                         ("reviews_count", "INTEGER"), ("rating_at", "TEXT")):
+            if col not in cols:
+                con.execute(f"ALTER TABLE products ADD COLUMN {col} {ddl}")
         # Add / refresh the built-in city list once per seed version, so pincodes a
         # user removes later don't come back on every start.
         have = int(con.execute("SELECT value FROM settings WHERE key='seed_version'").fetchone()[0] or 0) \

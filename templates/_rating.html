@@ -1,0 +1,7 @@
+{# Flipkart star rating for one product: r = {"stars", "ratings", "reviews", "at"} or none #}
+{% macro rating(r) -%}
+{%- if r is none -%}<span class="th-rating rt-none">Rating not read yet</span>
+{%- elif r.stars is none -%}<span class="th-rating rt-none" title="Read {{ r.at }}">No ratings yet</span>
+{%- else -%}<span class="th-rating" title="Flipkart rating, read {{ r.at }}"><b>{{ '%.1f'|format(r.stars) }}★</b> {{ r.ratings|count }} ratings · {{ r.reviews|count }} reviews</span>
+{%- endif -%}
+{%- endmacro %}

@@ -43,8 +43,8 @@
     <h2>Pace</h2>
     <p class="sub">Random pause between product pages. Slower is gentler on Flipkart and less likely to be blocked.</p>
     <div class="field-row">
-      <label class="field"><span>Minimum (seconds)</span><input type="number" step="0.5" min="1" name="min_delay" value="{{ s.min_delay }}"></label>
-      <label class="field"><span>Maximum (seconds)</span><input type="number" step="0.5" min="1" name="max_delay" value="{{ s.max_delay }}"></label>
+      <label class="field"><span>Minimum (seconds)</span><input type="number" step="0.1" min="0.5" name="min_delay" value="{{ s.min_delay }}"></label>
+      <label class="field"><span>Maximum (seconds)</span><input type="number" step="0.1" min="0.5" name="max_delay" value="{{ s.max_delay }}"></label>
     </div>
     <div class="estimate">{{ icon("gauge", 18) }}
       <p><b>About {{ est_min|mins }} per full check</b><br><span class="muted">{{ n_prod }} products × {{ n_pin }} pincodes = {{ n_prod * n_pin }} checks</span></p>
