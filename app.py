@@ -112,12 +112,16 @@ def start_run(trigger, pairs=None, message=None, keep_order=False):
     _active["run_id"] = run_id
 
     def work():
+        status = None
         try:
-            checker.execute_run(run_id, plan=plan)
+            status = checker.execute_run(run_id, plan=plan)
         finally:
             _run_lock.release()
         if db.get_settings().get("auto_publish", "1") == "1":
-            ok, msg = publish.publish()
+            with db.connect() as con:
+                done = con.execute("SELECT done FROM runs WHERE id=?", (run_id,)).fetchone()["done"]
+            full = status == "done" and checker.covers_everything(plan)
+            ok, msg = publish.after_checks(done, full)
             print("publish:", msg)
 
     threading.Thread(target=work, daemon=True, name=f"run-{run_id}").start()
@@ -499,7 +503,7 @@ def settings():
     est_batch = round(min(batch, n_pin) * per_pin)
     cycle = -(-n_pin // batch) if batch else 0
     return render_template("settings.html", s=s, n_prod=n_prod, n_pin=n_pin, est_min=est_min,
-                           est_batch=est_batch, cycle=cycle, batch=batch)
+                           est_batch=est_batch, cycle=cycle, batch=batch, push_every=publish.PUSH_EVERY)
 
 
 if __name__ == "__main__":

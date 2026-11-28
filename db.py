@@ -71,6 +71,7 @@ DEFAULT_SETTINGS = {
     "checks_since_rating": "0",  # checks done since product ratings were last read
     "last_rating_at": "",
     "last_rating_msg": "",
+    "checks_since_push": "0",  # checks done since the hosted site was last pushed
 }
 
 # Parxen listings found on Flipkart on 2026-11-20 (edit freely in the app).
@@ -184,6 +185,56 @@ def init_db(seed=True):
         # A run left "running" means the app was closed mid-run.
         con.execute("UPDATE runs SET status='stopped', message='App was closed during the run' "
                     "WHERE status='running'")
+        # A brand-new database on a freshly cloned PC: carry on from the published
+        # snapshot instead of starting empty (and then pushing an empty grid).
+        if seed and not con.execute("SELECT 1 FROM runs LIMIT 1").fetchone() and PUBLISHED.exists():
+            n = _import_published(con)
+            print(f"New database: loaded {n} results from the published snapshot ({PUBLISHED.name})")
+
+
+PUBLISHED = Path(__file__).parent / "site" / "data" / "latest.json"
+
+
+def _import_published(con):
+    """Load the pincode list, latest result per cell and product ratings from
+    site/data/latest.json (the file the hosted site shows). Returns the result count."""
+    import json
+    d = json.loads(PUBLISHED.read_text(encoding="utf-8"))
+    prods = d.get("products", [])
+    if prods:  # same products under the same ids, so the columns keep their order
+        con.execute("DELETE FROM products")
+    for p in prods:
+        r = p.get("rating") or {}
+        con.execute("INSERT INTO products(id, name, url, pid, created_at, rating, ratings_count, reviews_count, "
+                    "rating_at) VALUES (?,?,?,?,?,?,?,?,?)",
+                    (p["id"], p["name"], p["url"], extract_pid(p["url"]), now(), r.get("stars"),
+                     r.get("ratings"), r.get("reviews"), r.get("at")))
+    for name, url in SEED_PRODUCTS:  # built-in listings that were switched off stay off
+        con.execute("INSERT OR IGNORE INTO products(name, url, pid, active, created_at) VALUES (?,?,?,0,?)",
+                    (name, url, extract_pid(url), now()))
+    ids = {str(p["id"]): (p["id"], p["name"]) for p in prods}
+    pins = d.get("pins", [])
+    if pins:  # the published list is the active list
+        con.execute("UPDATE pincodes SET active=0")
+    for p in pins:
+        con.execute(
+            "INSERT INTO pincodes(pincode, label, state, is_metro, is_capital, is_district, active, created_at) "
+            "VALUES (?,?,?,?,?,?,1,?) ON CONFLICT(pincode) DO UPDATE SET label=excluded.label, "
+            "state=excluded.state, is_metro=excluded.is_metro, is_capital=excluded.is_capital, "
+            "is_district=excluded.is_district, active=1",
+            (p["pin"], p.get("city") or None, p.get("state") or None, int(bool(p.get("metro"))),
+             int(bool(p.get("capital"))), int(bool(p.get("district"))), now()))
+    cells = [(pin, ids[q], c) for pin, row in d.get("cells", {}).items() for q, c in row.items() if q in ids]
+    if not cells:
+        return 0
+    run = con.execute("INSERT INTO runs(started_at, finished_at, status, trigger, total, done, message) "
+                      "VALUES (?,?,?,?,?,?,?)", (now(), now(), "done", "import", len(cells), len(cells),
+                                                  f"Imported from the published snapshot of {d.get('generated_at', '')[:16]}")).lastrowid
+    for pin, (pid, name), (status, text, cod, loc, at) in cells:
+        con.execute("INSERT OR REPLACE INTO results(run_id, product_id, product_name, pincode, status, "
+                    "delivery_text, cod, location_text, checked_at) VALUES (?,?,?,?,?,?,?,?,?)",
+                    (run, pid, name, pin, status, text, cod, loc, at))
+    return len(cells)
 
 
 DISTRICT_CSV = Path(__file__).parent / "seed" / "district_hq_pincodes.csv"

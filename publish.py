@@ -24,6 +24,7 @@ ROOT = Path(__file__).parent
 SITE = ROOT / "site"
 OUT = SITE / "data"
 _lock = threading.Lock()
+PUSH_EVERY = 800  # checks between automatic pushes (one 100-pincode batch x 8 products)
 
 
 def write_files():
@@ -70,6 +71,15 @@ def _git_publish():
     if rc:
         return False, "git commit failed: " + out.splitlines()[-1][:200]
     rc, out = _run(["git", "push"], ROOT)
+    if rc and ("rejected" in out or "fetch first" in out or "non-fast-forward" in out):
+        # The remote has commits this PC doesn't (code pushed from elsewhere): replay
+        # the snapshot commit on top. In a rebase "theirs" is the local commit, so a
+        # clash on the data files keeps this PC's newer snapshot.
+        rc2, out2 = _run(["git", "pull", "--rebase", "--autostash", "-X", "theirs"], ROOT)
+        if rc2:
+            _run(["git", "rebase", "--abort"], ROOT)
+            return False, "Committed, but could not catch up with GitHub: " + (out2.splitlines() or ["?"])[-1][:200]
+        rc, out = _run(["git", "push"], ROOT)
     if rc:
         return False, "Committed, but git push failed: " + (out.splitlines() or ["?"])[-1][:200]
     return True, "Pushed to Git; Vercel will deploy in about a minute."
@@ -87,9 +97,24 @@ def _vercel_publish():
     return True, "Deployed with the Vercel CLI."
 
 
+def after_checks(n, full=False):
+    """Called after every job. The site files are rewritten every time; they are
+    pushed out once PUSH_EVERY checks have built up (counted across jobs) or after
+    a full run, so small re-checks don't each make a commit. A failed push keeps
+    the count, so the next job tries again."""
+    s = db.get_settings()
+    total = int(s.get("checks_since_push") or 0) + n
+    db.set_settings({"checks_since_push": total})
+    if full or total >= PUSH_EVERY:
+        return publish()
+    write_files()
+    return True, f"Site files updated; next push after {PUSH_EVERY - total} more checks or a full run."
+
+
 def publish():
     """Write the snapshot and push it. Returns (ok, message); also saved in settings."""
     with _lock:
+        mode = "off"
         try:
             write_files()
             mode = db.get_settings().get("publish_mode", "off")
@@ -101,7 +126,10 @@ def publish():
                 ok, msg = True, "Files updated in the site folder (publishing is off)."
         except Exception as e:
             ok, msg = False, f"{type(e).__name__}: {e}"
-        db.set_settings({"last_publish_at": db.now(), "last_publish_msg": ("" if ok else "Failed: ") + msg})
+        new = {"last_publish_at": db.now(), "last_publish_msg": ("" if ok else "Failed: ") + msg}
+        if ok and mode in ("git", "vercel"):
+            new["checks_since_push"] = 0
+        db.set_settings(new)
         return ok, msg
 
 

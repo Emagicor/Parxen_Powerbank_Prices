@@ -110,6 +110,34 @@ The hosted page is public to anyone with the link. It sends `noindex` headers an
 search engines, but Vercel's password protection is not on the free plan.
 `data/` (the database and screenshots) and `.venv/` are in `.gitignore` and never leave this PC.
 
+When the site is pushed: the files in `site/` are rewritten after every job, but a Git commit and push
+happens only after every **800 checks** (one batch of 100 pincodes × 8 products, counted across jobs),
+after every **full check**, after **Refresh ratings**, and on **Publish now**. A push that fails is retried
+after the next job. If GitHub has commits this PC doesn't (code pushed from another computer), the app
+rebases its snapshot commit on top and pushes again; on a clash in the data files the local snapshot wins.
+
+## Moving to an always-on PC
+
+1. Install **Python 3.10+** (tick "Add python.exe to PATH") and **Git**.
+2. `git clone https://github.com/Emagicor/Parxen_Powerbank_Prices.git`, then double-click `start.bat` once
+   (it creates `.venv` and downloads the Playwright browser).
+3. Git identity, the same as on the old PC (Vercel checks the commit author):
+   `git config --global user.name "…"` and `git config --global user.email "…"`.
+4. Sign in to GitHub once by hand, e.g. `git push` from the repo folder, so Git Credential Manager saves it.
+   The app runs Git with prompts turned off, so a missing sign-in shows up as "git push failed" in Settings.
+5. In the app's **Settings**: Hosted site → **Git push**, **Publish automatically** on;
+   Schedule → **Every day**, **A rolling batch** of 100 pincodes. Save.
+6. Windows: set the time zone to India (the schedule uses local time), Power → Sleep **Never**, and start the
+   app at boot with Task Scheduler (trigger **At startup**, *Run whether user is logged on or not*,
+   program `.venv\Scripts\python.exe`, argument `app.py`, start in the repo folder,
+   *If the task fails, restart every 5 minutes*).
+7. Switch the schedule **Off** on the old PC, so only one computer checks Flipkart and pushes.
+
+The database (`data/`) is not in Git. A new PC with no database loads the pincode list, the latest result
+of every cell and the ratings from `site/data/latest.json`, so it carries on where the hosted site is.
+Job history and screenshots don't come across; copy `data\parxen.db` from the old PC (app closed)
+before the first start if you want them.
+
 ## Troubleshooting
 
 - **Watch it work:** run `set PARXEN_HEADED=1` then `.venv\Scripts\python app.py`.

@@ -290,6 +290,12 @@ def full_plan():
     return [(pin, products) for pin in pins]
 
 
+def covers_everything(plan):
+    """True when `plan` checks every active pincode x product (a full run)."""
+    everything = sum(len(q) for _, q in full_plan())
+    return everything > 0 and sum(len(q) for _, q in plan) >= everything
+
+
 def plan_for(pairs, keep_order=False):
     """Group [(pincode, product_id), …] by pincode, in the usual pincode order,
     or in the order given when `keep_order` (a batch is already sorted by need:
@@ -484,8 +490,7 @@ def execute_run(run_id, plan=None, log=print):
     status, message = "done", None
     queue = [(pin, list(products)) for pin, products in plan if products]
     # a full run covers every active pincode x product; it ends with a rating refresh
-    everything = sum(len(q) for _, q in full_plan())
-    full = everything > 0 and sum(len(q) for _, q in queue) >= everything
+    full = covers_everything(queue)
     rated_at = None  # queue index of the last rating refresh in this run
     try:
         with sync_playwright() as p:

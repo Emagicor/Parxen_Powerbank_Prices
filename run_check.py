@@ -1,5 +1,5 @@
 """Run one check from the command line (for Windows Task Scheduler or testing),
-then publish the hosted site if publishing is switched on.
+then update the hosted site's files (pushed every 800 checks or after a full run).
 
 Follows Settings → "Each automatic check covers": every pincode, or the next
 rolling batch of the stalest pincodes.
@@ -25,5 +25,7 @@ if __name__ == "__main__":
     status = checker.execute_run(run_id, plan=plan)
     print(f"Run {run_id}: {status}.")
     if s.get("auto_publish", "1") == "1":
-        print("Publish:", publish.publish()[1])
+        with db.connect() as con:
+            done = con.execute("SELECT done FROM runs WHERE id=?", (run_id,)).fetchone()["done"]
+        print("Publish:", publish.after_checks(done, status == "done" and checker.covers_everything(plan))[1])
     sys.exit(0 if status == "done" else 1)

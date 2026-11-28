@@ -63,7 +63,8 @@
       <label class="choice"><input type="radio" name="publish_mode" value="vercel" {{ 'checked' if s.publish_mode == 'vercel' }}>
         <span><b>Vercel CLI</b><small>Run "vercel deploy --prod" in the site folder</small></span></label>
     </div>
-    <label class="switch"><input type="checkbox" name="auto_publish" value="1" {{ 'checked' if s.auto_publish == '1' }}><span class="sw"></span>Publish automatically after every check</label>
+    <label class="switch"><input type="checkbox" name="auto_publish" value="1" {{ 'checked' if s.auto_publish == '1' }}><span class="sw"></span>Publish automatically</label>
+    <p class="hint">The site files are updated after every check. They are pushed out after every {{ push_every }} checks (one batch of 100 pincodes) and after every full check{% if s.checks_since_push|int %}, {{ push_every - s.checks_since_push|int if s.checks_since_push|int < push_every else 0 }} checks to go{% endif %}. “Publish now” pushes straight away.</p>
     {% if s.last_publish_at %}<p class="hint {{ 'warn-text' if s.last_publish_msg.startswith('Failed') }}">{{ icon("clock", 13) }} Last publish {{ s.last_publish_at|when }}: {{ s.last_publish_msg }}</p>{% endif %}
   </section>
 
