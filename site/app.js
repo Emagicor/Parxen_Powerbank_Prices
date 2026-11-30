@@ -193,7 +193,7 @@
   }
 
   // ---------------------------------------------------------------- tabs
-  const TABS = [['coverage', 'Delivery coverage'], ['ratings', 'Ratings & reviews']];
+  const TABS = [['coverage', 'Delivery coverage'], ['ratings', 'Ratings'], ['reviews', 'Reviews']];
   let DATA = null;
 
   function render(d) {
@@ -207,11 +207,11 @@
   }
 
   function show() {
-    const tab = location.hash === '#ratings' ? 'ratings' : 'coverage';
+    const tab = TABS.some(([id]) => '#' + id === location.hash) ? location.hash.slice(1) : 'coverage';
     TABS.forEach(([id]) => document.getElementById('tab-' + id).setAttribute('aria-selected', id === tab));
     const $view = document.getElementById('view');
     $view.setAttribute('aria-labelledby', 'tab-' + tab);
-    if (tab === 'ratings') renderRatings(DATA, $view); else renderCoverage(DATA, $view);
+    if (tab === 'ratings') renderRatings(DATA, $view); else if (tab === 'reviews') renderReviews(DATA, $view); else renderCoverage(DATA, $view);
   }
 
   // ---------------------------------------------------------------- ratings & reviews
@@ -285,7 +285,7 @@
   }
 
   function renderRatings(d, $view) {
-    document.title = 'Ratings & Reviews';
+    document.title = 'Ratings';
     const R = ratingData(d);
     let range = store('rtRange') || '30';
     if (!RANGES.some(([k]) => k === range)) range = '30';
@@ -296,7 +296,7 @@
       <header class="page-head">
         <div>
           <p class="eyebrow">Flipkart listings</p>
-          <h1>Ratings &amp; reviews</h1>
+          <h1>Ratings</h1>
           <p class="sub">${R.lastAt ? `Updated ${when(R.lastAt)} · ` : ''}one reading per day, the last of that day${R.firstT != null ? ` · tracked since ${fmtDay(R.firstT, true)}` : ''}</p>
         </div>
         <div class="head-actions">
@@ -360,6 +360,106 @@
       draw();
     }));
     metricBtns.forEach(b => b.addEventListener('click', () => { metric = b.dataset.m; store('rtMetric', metric); draw(); }));
+    draw();
+  }
+
+  // ---------------------------------------------------------------- reviews
+  // Fetched by hand ("Fetch new reviews" in the office app): the first fetch keeps each
+  // listing's newest 10, later fetches add the new ones. Reviewer names are never published.
+  const REV_STARS = [['all', 'All'], ['5', '5★'], ['4', '4★'], ['3', '3★'], ['low', '1–2★']];
+  const PAGE = 30;
+
+  function renderReviews(d, $view) {
+    document.title = 'Reviews';
+    const revs = d.reviews || [], byId = new Map(d.products.map(p => [p.id, p]));
+    const stamp = (d.generated_at || '').slice(0, 10);
+    // one group per set of products sharing reviews (variants of one listing)
+    const groups = new Map();
+    revs.forEach(r => {
+      const key = r.products.join(',');
+      if (!groups.has(key)) {
+        const ps = r.products.map(q => byId.get(q)).filter(Boolean);
+        groups.set(key, { key, ps, name: groupName(ps.map(p => shortName(p.name))), first: r.seen });
+      }
+      const g = groups.get(key); if (r.seen < g.first) g.first = r.seen;
+    });
+    const G = [...groups.values()].sort((a, b) => a.ps[0].id - b.ps[0].id);
+    const latest = revs.reduce((m, r) => r.seen > m ? r.seen : m, '');
+    // "New": added by a later fetch than the listing's first one, in the last 7 days
+    const isNew = r => r.seen > groups.get(r.products.join(',')).first
+      && latest && (dayT(latest.slice(0, 10)) - dayT(r.seen.slice(0, 10))) <= 7 * DAY;
+
+    let listing = store('rvListing') || 'all', stars = store('rvStars') || 'all', q = '', shown = PAGE;
+    if (listing !== 'all' && !groups.has(listing)) listing = 'all';
+    if (!REV_STARS.some(([k]) => k === stars)) stars = 'all';
+
+    const dists = G.map(g => {
+      const r = g.ps[0].rating || {};
+      if (!r.dist) return '';
+      const tot = r.dist.reduce((a, b) => a + b, 0);
+      return `<article class="card dist-card"><h3>${esc(g.name)}</h3>
+        <p class="dist-head"><span class="rt-val"><span class="rt-star" aria-hidden="true">★</span>${r.stars != null ? Number(r.stars).toFixed(1) : '–'}</span>
+          <span class="muted">${fmtNum(tot)} ratings</span></p>
+        <ul class="dist">${[5, 4, 3, 2, 1].map(s => {
+          const c = r.dist[s - 1], pc = tot ? Math.round(100 * c / tot) : 0;
+          return `<li title="${s} star: ${fmtNum(c)} ratings (${pc}%)"><span>${s}★</span><span class="hb-track"><span class="hb-fill" style="width:${pc}%"></span></span><span class="num">${fmtNum(c)}</span></li>`;
+        }).join('')}</ul></article>`;
+    }).join('');
+
+    $view.innerHTML = `
+      <header class="page-head">
+        <div>
+          <p class="eyebrow">Flipkart listings</p>
+          <h1>Reviews</h1>
+          <p class="sub">${d.reviews_fetched_at ? `Fetched ${when(d.reviews_fetched_at)} · ` : ''}newest first · reviewer names are not shown</p>
+        </div>
+        <div class="head-actions">
+          <a class="btn primary" href="data/coverage.xlsx" download="parxen_flipkart_coverage_${stamp}.xlsx">${icon('download', 16)} Download Excel</a>
+        </div>
+      </header>
+      ${!revs.length ? `<section class="empty card"><div class="empty-ico">${icon('search', 28)}</div><h2>No reviews fetched yet</h2>
+        <p>Press <b>Fetch new reviews</b> on the Products page of the office app. The first fetch keeps each listing's newest 10 reviews; later fetches add the new ones.</p></section>` : `
+      ${dists ? `<section class="dist-grid">${dists}</section>` : ''}
+      <section class="card panel">
+        <div class="toolbar">
+          <div class="toolbar-left">
+            <label class="select-wrap"><span class="sr">Listing</span>
+              <select id="rvListing"><option value="all">All listings</option>${G.map(g => `<option value="${g.key}">${esc(g.name)}</option>`).join('')}</select></label>
+            <div class="seg" role="group" aria-label="Stars">${REV_STARS.map(([k, l]) => `<button type="button" data-s="${k}">${l}</button>`).join('')}</div>
+          </div>
+          <label class="search">${icon('search', 15)}<input type="search" id="rvSearch" placeholder="Search reviews" aria-label="Search reviews"></label>
+        </div>
+        <p class="sub rv-count" id="rvCount"></p>
+        <ol class="rv-list" id="rvList"></ol>
+        <div class="rv-more"><button type="button" class="btn" id="rvMore" hidden>Show more</button></div>
+      </section>`}`;
+    if (!revs.length) return;
+
+    const $list = document.getElementById('rvList'), $count = document.getElementById('rvCount'), $more = document.getElementById('rvMore');
+    const $sel = document.getElementById('rvListing'), segs = [...$view.querySelectorAll('[data-s]')];
+    $sel.value = listing;
+    const posted = r => r.posted ? (r.approx ? `about ${new Date(dayT(r.posted)).toLocaleDateString('en-IN', { month: 'short', year: 'numeric', timeZone: 'UTC' })}` : fmtDay(dayT(r.posted), true)) : esc(r.age || '');
+    function draw() {
+      const term = q.trim().toLowerCase();
+      const list = revs.filter(r => (listing === 'all' || r.products.join(',') === listing)
+        && (stars === 'all' || (stars === 'low' ? r.stars <= 2 : r.stars === Number(stars)))
+        && (!term || `${r.title} ${r.body} ${r.variant || ''} ${r.place || ''}`.toLowerCase().includes(term)));
+      segs.forEach(b => { b.classList.toggle('on', b.dataset.s === stars); b.setAttribute('aria-pressed', b.dataset.s === stars); });
+      $count.textContent = `${fmtNum(list.length)} review${list.length === 1 ? '' : 's'}${list.length !== revs.length ? ` of ${fmtNum(revs.length)}` : ''}`;
+      $list.innerHTML = list.slice(0, shown).map(r => `
+        <li class="rv">
+          <div class="rv-top"><span class="rv-stars s${r.stars}" aria-label="${r.stars} out of 5 stars"><span aria-hidden="true">★</span>${r.stars}</span>
+            <b class="rv-title">${esc(r.title)}</b>${isNew(r) ? '<span class="rv-new">New</span>' : ''}</div>
+          ${r.body ? `<p class="rv-body">${esc(r.body)}</p>` : ''}
+          <p class="rv-meta">${[listing === 'all' && G.length > 1 ? esc(groups.get(r.products.join(',')).name) : '', esc(r.variant || ''),
+            esc(r.place || ''), posted(r), r.helpful ? `${r.helpful} found this helpful` : ''].filter(Boolean).join(' · ')}</p>
+        </li>`).join('') || '<li class="no-rows">No reviews match this filter.</li>';
+      $more.hidden = list.length <= shown;
+    }
+    $sel.addEventListener('change', () => { listing = $sel.value; store('rvListing', listing); shown = PAGE; draw(); });
+    segs.forEach(b => b.addEventListener('click', () => { stars = b.dataset.s; store('rvStars', stars); shown = PAGE; draw(); }));
+    document.getElementById('rvSearch').addEventListener('input', e => { q = e.target.value; shown = PAGE; draw(); });
+    $more.addEventListener('click', () => { shown += PAGE; draw(); });
     draw();
   }
 

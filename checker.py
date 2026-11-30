@@ -136,6 +136,147 @@ def parse_rating(ld_texts):
     return (None, 0, 0) if product else None
 
 
+# ---------------------------------------------------------------- reviews
+# Customer reviews are read from the listing's public reviews page, newest first
+# (the same page a shopper opens), only when someone presses "Fetch new reviews"
+# in the app. The first read of a listing keeps its newest REVIEWS_FIRST reviews;
+# later reads add the new ones, opening further pages only while every review on
+# a page is new.
+REVIEWS_FIRST = 10       # reviews kept from a listing's first read (one page)
+REVIEWS_MAX_PAGES = 3    # pages read at most when catching up later
+STAR_LINE = re.compile(r"^([1-5])\.0$")
+AGE_RE = re.compile(r"^(\d+|an?|one)\s+(minute|hour|day|week|month|year)s?\s+ago$", re.I)
+MONTH_RE = re.compile(r"^([A-Za-z]{3,9}),?\s+(\d{4})$")
+
+
+def reviews_url(product_url):
+    """The listing's reviews page, newest first."""
+    base, _, query = product_url.partition("?")
+    keep = "&".join(q for q in query.split("&") if q.split("=")[0] in ("pid", "lid", "marketplace"))
+    return base.replace("/p/", "/product-reviews/", 1) + "?" + keep + ("&" if keep else "") + "sortOrder=MOST_RECENT"
+
+
+def posted_date(age, today):
+    """Flipkart shows a review's age ("3 days ago", "1 month ago", "Nov, 2025").
+    Returns (YYYY-MM-DD, approximate?) relative to `today` (a date)."""
+    from datetime import datetime, timedelta
+    a = (age or "").strip().lower()
+    if a in ("today", "just now"):
+        return today.isoformat(), False
+    if a == "yesterday":
+        return (today - timedelta(days=1)).isoformat(), False
+    m = AGE_RE.match(a)
+    if m:
+        n = 1 if m.group(1) in ("a", "an", "one") else int(m.group(1))
+        days = {"minute": 0, "hour": 0, "day": n, "week": 7 * n, "month": 30 * n, "year": 365 * n}[m.group(2)]
+        return (today - timedelta(days=days)).isoformat(), m.group(2) in ("week", "month", "year")
+    m = MONTH_RE.match((age or "").strip())
+    if m:
+        for fmt in ("%b %Y", "%B %Y"):
+            try:
+                return datetime.strptime(f"{m.group(1)[:3] if fmt == '%b %Y' else m.group(1)} {m.group(2)}", fmt).date().isoformat(), True
+            except ValueError:
+                pass
+    return None, True
+
+
+def parse_reviews(text):
+    """Reviews on a rendered reviews page, from its visible text. Each review reads:
+    stars ("5.0"), "•", title, optional "Review for: <variant>", the review (one or
+    more lines), the reviewer's name, optional ", <city>", "Helpful[ for N]",
+    optional "Verified Purchase", "· <age>". Returns (star breakdown or None, reviews).
+    The reviewer's name is only used for the fingerprint and is never stored."""
+    import hashlib
+    lines = [ln.strip() for ln in text.splitlines() if ln.strip()]
+    # star breakdown: "1","★","74","2","★","32",... right after "N ratings and M reviews"
+    dist = None
+    for i, ln in enumerate(lines):
+        if re.match(r"^[\d,]+ ratings? and [\d,]+ reviews?$", ln):
+            seq, j = {}, i + 1
+            while j + 2 < len(lines) and lines[j + 1] == "★" and lines[j].isdigit() and re.match(r"^[\d,]+$", lines[j + 2]):
+                seq[int(lines[j])] = int(lines[j + 2].replace(",", ""))
+                j += 3
+            if set(seq) == {1, 2, 3, 4, 5}:
+                dist = [seq[k] for k in (1, 2, 3, 4, 5)]
+            break
+    try:
+        start = lines.index("Negative") + 1  # the sort options end the page header
+    except ValueError:
+        start = 0
+    end = next((i for i, ln in enumerate(lines) if ln.startswith("Hang on") or ln == "ABOUT"), len(lines))
+    body = lines[start:end]
+    heads = [i for i in range(len(body) - 1) if STAR_LINE.match(body[i]) and body[i + 1] == "•"]
+    out = []
+    for n, h in enumerate(heads):
+        chunk = body[h:heads[n + 1] if n + 1 < len(heads) else len(body)]
+        date_i = next((i for i in range(len(chunk) - 1, 1, -1) if chunk[i].startswith("·")), None)
+        if date_i is None or len(chunk) < 4:
+            continue
+        stars, title, k = int(chunk[0][0]), chunk[2], 3
+        variant = None
+        if k < date_i and chunk[k].startswith("Review for:"):
+            variant, k = chunk[k][len("Review for:"):].strip(), k + 1
+        j, helpful = date_i - 1, 0
+        while j >= k and (chunk[j] in ("Verified Purchase", "Certified Buyer", "Report Abuse", "Permalink")
+                          or chunk[j].startswith("Helpful") or chunk[j].isdigit()):
+            m = re.match(r"^Helpful(?: for)? \(?(\d+)\)?$", chunk[j])
+            helpful = int(m.group(1)) if m else helpful
+            j -= 1
+        place = None
+        if j >= k and chunk[j].startswith(","):
+            place, j = chunk[j][1:].strip() or None, j - 1
+        name = chunk[j] if j >= k else ""
+        text_lines = [x for x in chunk[k:j] if x.lower() not in ("read more", "more")]
+        review = "\n".join(text_lines).strip()
+        fp = hashlib.sha1("|".join([str(stars), title, review, variant or "", name, place or ""]).encode("utf-8")).hexdigest()[:16]
+        out.append({"fp": fp, "stars": stars, "title": title, "body": review, "variant": variant, "place": place,
+                    "helpful": helpful, "age": chunk[date_i].lstrip("·").strip()})
+    return dist, out
+
+
+def read_reviews(page, product, known, first):
+    """Open the listing's newest reviews and return (star breakdown, new reviews).
+    `known` holds the fingerprints already saved for this product."""
+    url = reviews_url(product["url"])
+    dist, new = None, []
+    pages = 1 if first else REVIEWS_MAX_PAGES
+    for n in range(1, pages + 1):
+        resp = page.goto(url + (f"&page={n}" if n > 1 else ""), wait_until="domcontentloaded", timeout=60000)
+        if resp is not None and resp.status in (403, 429):
+            raise Blocked(f"HTTP {resp.status} from Flipkart")
+        # the reviews render a moment after the page loads (slower after a few visits): poll
+        deadline = time.time() + 20
+        while True:
+            d, revs = parse_reviews(page.inner_text("body"))
+            if revs or time.time() >= deadline:
+                break
+            page.wait_for_timeout(500)
+        if n == 1 and not revs:  # page changed or did not load: try again on the next fetch
+            raise ValueError("no reviews found on the reviews page")
+        dist = dist or d
+        fresh = [r for r in revs if r["fp"] not in known and r["fp"] not in {x["fp"] for x in new}]
+        new += fresh
+        if first:
+            new = new[:REVIEWS_FIRST]
+        if not revs or len(fresh) < len(revs):  # reached reviews we already have
+            break
+        time.sleep(random.uniform(0.8, 2))
+    return dist, new
+
+
+def _save_reviews(con, product_id, dist, new, at):
+    from datetime import date
+    today = date.fromisoformat(at[:10])
+    for r in new:
+        posted, approx = posted_date(r["age"], today)
+        con.execute("INSERT OR IGNORE INTO reviews(product_id, fp, stars, title, body, variant, place, helpful, "
+                    "posted, posted_approx, age_text, first_seen) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)",
+                    (product_id, r["fp"], r["stars"], r["title"], r["body"], r["variant"], r["place"],
+                     r["helpful"], posted, int(approx), r["age"], at))
+    if dist:
+        con.execute("UPDATE products SET star_dist=? WHERE id=?", (json.dumps(dist), product_id))
+
+
 # ---------------------------------------------------------------- browser steps
 
 def open_product(page, url):
@@ -442,6 +583,75 @@ def refresh_ratings(browser=None, log=print):
     db.set_settings({"last_rating_at": db.now(), "last_rating_msg": msg,
                      **({"checks_since_rating": 0} if n else {})})
     return n, len(prods)
+
+
+def fetch_reviews(browser=None, log=print):
+    """Read each active listing's newest reviews and save the ones not seen before
+    (started by hand with "Fetch new reviews"; not part of the checks). Listings
+    with no reviews are skipped, and variants that share one listing's ratings
+    are read once. Returns (products read, new reviews saved)."""
+    with db.connect() as con:
+        prods = [dict(r) for r in con.execute(
+            "SELECT id, name, url, rating, ratings_count, reviews_count, rating_at FROM products "
+            "WHERE active=1 ORDER BY id")]
+    prods = [p for p in prods if not p["rating_at"] or (p["reviews_count"] or 0) > 0]
+
+    def work(b):
+        ctx = b.new_context(viewport={"width": 1400, "height": 900}, locale="en-IN", user_agent=UA)
+        ctx.route("**/*", lambda r: r.abort() if r.request.resource_type in SKIP_TYPES else r.continue_())
+        page, done, added, shared = ctx.new_page(), 0, 0, {}
+        try:
+            for prod in prods:
+                key = (prod["rating"], prod["ratings_count"], prod["reviews_count"]) if prod["rating_at"] else prod["id"]
+                got = _reviews_step(page, prod, key, shared, log)
+                if got is not None:
+                    done, added = done + 1, added + got
+        finally:
+            ctx.close()
+        return done, added
+
+    if browser is not None:
+        done, added = work(browser)
+    else:
+        with sync_playwright() as p:
+            b = p.chromium.launch(headless=HEADLESS)
+            try:
+                done, added = work(b)
+            finally:
+                b.close()
+    db.set_settings({"last_reviews_at": db.now(),
+                     "last_reviews_msg": f"{added} new review{'' if added == 1 else 's'} from {done} of {len(prods)} products."})
+    return done, added
+
+
+def _reviews_step(page, prod, key, shared, log):
+    """Save one product's new reviews. Returns how many were new, or None when the
+    page could not be read (the other products still go ahead)."""
+    with db.connect() as con:
+        known = {x[0] for x in con.execute("SELECT fp FROM reviews WHERE product_id=?", (prod["id"],))}
+    first = not known
+    try:
+        if key in shared:  # another variant of the same listing was just read
+            dist, got = shared[key]
+            new = [x for x in got if x["fp"] not in known][:REVIEWS_FIRST if first else None]
+        else:
+            dist, new = read_reviews(page, prod, known, first)
+            shared[key] = (dist, new)
+            time.sleep(random.uniform(0.8, 2))
+    except Blocked:
+        raise
+    except Exception as e:
+        if _net_problem(e):
+            raise ConnectionLost(str(e).splitlines()[0][:150])
+        log(f"[reviews] {prod['name']}: could not read ({type(e).__name__})")
+        return None
+    at = db.now()
+    with db.connect() as con:
+        _save_reviews(con, prod["id"], dist, new, at)
+        con.execute("UPDATE products SET reviews_read_count=?, reviews_read_at=? WHERE id=?",
+                    (prod["reviews_count"], at, prod["id"]))
+    log(f"[reviews] {prod['name']}: {len(new)} new review{'' if len(new) == 1 else 's'} saved")
+    return len(new)
 
 
 def _add_checks(n):

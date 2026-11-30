@@ -41,6 +41,10 @@ def write_files():
         # rating_history[product_id] = [[day, stars, ratings, reviews, read at], ...], one per day;
         # the per-read history stays in the office PC's database
         "rating_history": {str(q): [list(x) for x in pts] for q, pts in data["rating_days"].items()},
+        # customer reviews, newest first: no reviewer names; "products" lists every
+        # variant that shares the review
+        "reviews": data["reviews"],
+        "reviews_fetched_at": db.get_settings().get("last_reviews_at") or None,
         # cells[pincode][product_id] = [status, delivery text, cod, Flipkart location, checked at]
         "cells": {},
     }

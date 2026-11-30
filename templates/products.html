@@ -9,11 +9,18 @@
     <h1>Products</h1>
     <p class="sub">{{ items|selectattr('active')|list|length }} of {{ items|length }} listings included in checks. Each colour or variant is its own Flipkart listing.</p>
   </div>
+  <div class="head-actions">
   <form method="post" action="{{ url_for('ratings_refresh') }}" class="head-action">
     <span class="hint" title="Ratings are also read again every {{ every }} checks and after every full run">
       {%- if rset.last_rating_msg.startswith('Failed') %}Last refresh failed{% elif rset.last_rating_at %}Ratings read {{ rset.last_rating_at|when }}{% else %}Ratings not read yet{% endif %}</span>
     <button class="btn" title="Read every product's Flipkart star rating now (also done automatically every {{ every }} checks and after every full run)">{{ icon("refresh", 15) }} Refresh ratings</button>
   </form>
+  <form method="post" action="{{ url_for('reviews_fetch') }}" class="head-action">
+    <span class="hint" title="{{ rset.last_reviews_msg }}">
+      {%- if rset.last_reviews_msg.startswith('Failed') %}Last fetch failed{% elif rset.last_reviews_at %}Reviews fetched {{ rset.last_reviews_at|when }}{% else %}Reviews not fetched yet{% endif %}</span>
+    <button class="btn" title="Open each listing's newest reviews on Flipkart and save the ones not seen before. The first fetch keeps the newest 10 per listing. Then publishes, so the hosted Reviews tab updates.">{{ icon("refresh", 15) }} Fetch new reviews</button>
+  </form>
+  </div>
 </header>
 
 <form class="card add-form" method="post">

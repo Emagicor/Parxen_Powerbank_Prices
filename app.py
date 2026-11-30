@@ -335,6 +335,32 @@ def ratings_refresh():
     return redirect(request.referrer or url_for("products"))
 
 
+@app.post("/reviews")
+def reviews_fetch():
+    """Read each listing's newest reviews and save the new ones (same one-browser lock
+    as checks), then publish so the hosted Reviews tab shows them."""
+    if not _run_lock.acquire(blocking=False):
+        flash("A check is running. Fetch reviews again once it has finished.", "info")
+        return redirect(request.referrer or url_for("products"))
+
+    def work():
+        try:
+            done, added = checker.fetch_reviews()
+            print(f"reviews: {added} new from {done} products")
+        except Exception as e:
+            db.set_settings({"last_reviews_at": db.now(), "last_reviews_msg": f"Failed: {type(e).__name__}: {e}"})
+            print("reviews failed:", e)
+            return
+        finally:
+            _run_lock.release()
+        if db.get_settings().get("auto_publish", "1") == "1":
+            print("publish:", publish.publish()[1])
+
+    threading.Thread(target=work, daemon=True, name="reviews").start()
+    flash("Fetching new reviews from Flipkart (under a minute). Reload to see the result.", "ok")
+    return redirect(request.referrer or url_for("products"))
+
+
 # ---------------------------------------------------------------- products
 
 @app.route("/products", methods=["GET", "POST"])
@@ -375,6 +401,7 @@ def product_action(pid, action):
             con.execute("DELETE FROM products WHERE id=?", (pid,))
             con.execute("DELETE FROM results WHERE product_id=?", (pid,))
             con.execute("DELETE FROM rating_history WHERE product_id=?", (pid,))
+            con.execute("DELETE FROM reviews WHERE product_id=?", (pid,))
             flash("Product removed.", "info")
         elif action == "rename":
             name = request.form.get("name", "").strip()

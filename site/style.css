@@ -493,3 +493,32 @@ input:focus, select:focus, textarea:focus { outline: 0; border-color: var(--acce
   .rt-tbl td { white-space: normal; }
   .dl { white-space: normal; font-size: 11.5px; }
 }
+
+/* ============================================================ reviews (hosted site) */
+.dist-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(260px, 1fr)); gap: 16px; margin-bottom: 20px; }
+.dist-card { padding: 16px 18px; }
+.dist-card h3 { margin: 0; font-size: 14px; font-weight: 600; }
+.dist-head { display: flex; align-items: baseline; gap: 8px; flex-wrap: wrap; margin: 4px 0 10px; font-size: 12.5px; }
+.dist-head .rt-val { font-size: 18px; }
+.dist { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 5px; }
+.dist li { display: grid; grid-template-columns: 28px minmax(0, 1fr) 44px; align-items: center; gap: 8px; font-size: 12px; color: var(--text-2); }
+.dist .hb-track { height: 8px; grid-column: auto !important; grid-row: auto !important; }  /* not the coverage bars' phone layout */
+.dist .num { color: var(--muted); }
+.toolbar-left { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+.select-wrap select { max-width: 280px; }
+.rv-count { margin: 0 0 6px; }
+.rv-list { list-style: none; margin: 0; padding: 0; }
+.rv { padding: 14px 2px; border-top: 1px solid var(--border); }
+.rv:first-child { border-top: 0; }
+.rv-top { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.rv-stars { display: inline-flex; align-items: center; gap: 3px; padding: 1px 7px; border-radius: 6px; font-size: 12.5px; font-weight: 600;
+  background: var(--surface-2); color: var(--text); font-variant-numeric: tabular-nums; }
+.rv-stars span { color: var(--star); }
+.rv-title { font-weight: 600; }
+.rv-new { font-size: 11px; font-weight: 600; color: var(--accent); background: var(--accent-soft); border-radius: 99px; padding: 1px 8px; }
+.rv-body { margin: 6px 0 0; color: var(--text-2); white-space: pre-line; overflow-wrap: anywhere; }
+.rv-meta { margin: 6px 0 0; font-size: 12px; color: var(--muted); }
+.rv-more { display: flex; justify-content: center; padding-top: 8px; }
+@media (max-width: 520px) {
+  .toolbar-left, .select-wrap, .select-wrap select { width: 100%; max-width: none; }
+}

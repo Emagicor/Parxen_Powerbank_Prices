@@ -60,6 +60,24 @@ CREATE TABLE IF NOT EXISTS rating_history (
     read_at TEXT NOT NULL
 );
 CREATE INDEX IF NOT EXISTS ix_rating_history ON rating_history(product_id, read_at);
+-- Customer reviews from each listing's reviews page (newest first), added as they
+-- appear. fp is a fingerprint of the review; the reviewer's name is not stored.
+CREATE TABLE IF NOT EXISTS reviews (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    product_id INTEGER NOT NULL,
+    fp TEXT NOT NULL,
+    stars INTEGER,
+    title TEXT,
+    body TEXT,
+    variant TEXT,                  -- "Capacity 20000 mAh • Color Black"
+    place TEXT,                    -- reviewer's city as Flipkart shows it
+    helpful INTEGER NOT NULL DEFAULT 0,
+    posted TEXT,                   -- YYYY-MM-DD worked out from Flipkart's "3 days ago"
+    posted_approx INTEGER NOT NULL DEFAULT 0,  -- 1 when Flipkart only said weeks/months/years
+    age_text TEXT,
+    first_seen TEXT NOT NULL,
+    UNIQUE(product_id, fp)
+);
 CREATE INDEX IF NOT EXISTS ix_results_run ON results(run_id);
 CREATE TABLE IF NOT EXISTS settings (
     key TEXT PRIMARY KEY,
@@ -83,6 +101,8 @@ DEFAULT_SETTINGS = {
     "checks_since_rating": "0",  # checks done since product ratings were last read
     "last_rating_at": "",
     "last_rating_msg": "",
+    "last_reviews_at": "",          # last "Fetch new reviews"
+    "last_reviews_msg": "",
     "checks_since_push": "0",  # checks done since the hosted site was last pushed
 }
 
@@ -173,7 +193,10 @@ def init_db(seed=True):
         # Flipkart rating per product (read from the product page; see checker.refresh_ratings)
         cols = {r["name"] for r in con.execute("PRAGMA table_info(products)")}
         for col, ddl in (("rating", "REAL"), ("ratings_count", "INTEGER"),
-                         ("reviews_count", "INTEGER"), ("rating_at", "TEXT")):
+                         ("reviews_count", "INTEGER"), ("rating_at", "TEXT"),
+                         ("star_dist", "TEXT"),            # JSON [1★, 2★, 3★, 4★, 5★] counts
+                         ("reviews_read_count", "INTEGER"),  # Flipkart's review count when reviews were last read
+                         ("reviews_read_at", "TEXT")):
             if col not in cols:
                 con.execute(f"ALTER TABLE products ADD COLUMN {col} {ddl}")
         # Rating history starts from the rating already on each product, so the
@@ -235,6 +258,21 @@ def _import_published(con):
         con.execute("DELETE FROM rating_history")
         con.executemany("INSERT INTO rating_history(product_id, stars, ratings, reviews, read_at) "
                         "VALUES (?,?,?,?,?)", hist)
+    # Saved reviews and the star breakdown, so the next read only adds new ones.
+    revs = d.get("reviews") or []
+    for rv in revs:
+        for q in rv.get("products", []):
+            if str(q) in known:
+                con.execute("INSERT OR IGNORE INTO reviews(product_id, fp, stars, title, body, variant, place, "
+                            "helpful, posted, posted_approx, age_text, first_seen) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)",
+                            (q, rv["fp"], rv.get("stars"), rv.get("title"), rv.get("body"), rv.get("variant"),
+                             rv.get("place"), rv.get("helpful") or 0, rv.get("posted"), int(bool(rv.get("approx"))),
+                             rv.get("age"), rv.get("seen") or now()))
+    for p in prods:
+        r = p.get("rating") or {}
+        if r.get("dist") or r.get("reviews_read") is not None:
+            con.execute("UPDATE products SET star_dist=?, reviews_read_count=? WHERE id=?",
+                        (json.dumps(r["dist"]) if r.get("dist") else None, r.get("reviews_read"), p["id"]))
     for name, url in SEED_PRODUCTS:  # built-in listings that were switched off stay off
         con.execute("INSERT OR IGNORE INTO products(name, url, pid, active, created_at) VALUES (?,?,?,0,?)",
                     (name, url, extract_pid(url), now()))

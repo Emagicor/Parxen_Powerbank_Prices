@@ -4,6 +4,7 @@ Used by the local admin app (Overview, Excel export) and by publish.py, which
 writes the same data out for the read-only hosted site.
 """
 import io
+import json
 
 from openpyxl import Workbook
 from openpyxl.styles import Alignment, Font, PatternFill
@@ -31,8 +32,23 @@ def build():
         products = [(r["id"], r["name"], r["url"]) for r in prod_rows]
         # star rating per product: None until it has been read once
         ratings = {r["id"]: ({"stars": r["rating"], "ratings": r["ratings_count"] or 0,
-                              "reviews": r["reviews_count"] or 0, "at": r["rating_at"]}
+                              "reviews": r["reviews_count"] or 0, "at": r["rating_at"],
+                              "dist": json.loads(r["star_dist"]) if r.get("star_dist") else None,
+                              "reviews_read": r.get("reviews_read_count")}
                              if r.get("rating_at") else None) for r in prod_rows}
+        # saved reviews, newest first; variants of one listing share theirs, so each
+        # review appears once with every product it belongs to
+        reviews = {}
+        for r in con.execute("SELECT * FROM reviews WHERE product_id IN (SELECT id FROM products WHERE active=1) "
+                             "ORDER BY posted DESC, first_seen DESC, id"):
+            x = reviews.get(r["fp"])
+            if x:
+                x["products"].append(r["product_id"])
+                continue
+            reviews[r["fp"]] = {"fp": r["fp"], "products": [r["product_id"]], "stars": r["stars"],
+                                "title": r["title"], "body": r["body"], "variant": r["variant"], "place": r["place"],
+                                "helpful": r["helpful"], "posted": r["posted"], "approx": bool(r["posted_approx"]),
+                                "age": r["age_text"], "seen": r["first_seen"]}
         # rating history, one point per product per day: the last reading of that day
         rating_days = {}
         for r in con.execute(
@@ -78,7 +94,7 @@ def build():
             (p, q) in cells and cells[(p, q)]["checked_at"] >= _days_ago(7) for q, _, _ in products)),
     }
     return {"products": [(q, n) for q, n, _ in products], "urls": {q: u for q, _, u in products},
-            "ratings": ratings, "rating_days": {q: rating_days.get(q, []) for q in pids}, "pins": pins, "pin_info": pin_info, "cells": cells, "counts": counts,
+            "ratings": ratings, "reviews": list(reviews.values()), "rating_days": {q: rating_days.get(q, []) for q in pids}, "pins": pins, "pin_info": pin_info, "cells": cells, "counts": counts,
             "row_ok": row_ok, "col_ok": col_ok, "rows": rows, "by_product": by_product, "kpi": kpi}
 
 
@@ -176,6 +192,18 @@ def workbook_bytes(data):
     for col, w in zip("ABCDEFGH", (12, 40, 7, 10, 10, 12, 12, 19)):
         ws4.column_dimensions[col].width = w
     ws4.freeze_panes = "C2"
+
+    ws5 = wb.create_sheet("Reviews")
+    ws5.append(["First seen", "Posted (about)", "Product", "Stars", "Title", "Review", "Variant", "City", "Helpful"])
+    for c in ws5[1]:
+        c.font = Font(bold=True)
+    for r in data["reviews"]:
+        ws5.append([r["seen"], (("~" if r["approx"] else "") + (r["posted"] or "")) or r["age"],
+                    ", ".join(names.get(q, "") for q in r["products"]), r["stars"], r["title"], r["body"],
+                    r["variant"], r["place"], r["helpful"]])
+    for col, w in zip("ABCDEFGHI", (19, 14, 40, 7, 26, 70, 34, 18, 9)):
+        ws5.column_dimensions[col].width = w
+    ws5.freeze_panes = "A2"
     buf = io.BytesIO()
     wb.save(buf)
     return buf.getvalue()

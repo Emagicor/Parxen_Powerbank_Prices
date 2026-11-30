@@ -116,13 +116,21 @@ after every **full check**, after **Refresh ratings**, and on **Publish now**. A
 after the next job. If GitHub has commits this PC doesn't (code pushed from another computer), the app
 rebases its snapshot commit on top and pushes again; on a clash in the data files the local snapshot wins.
 
-The hosted page has two tabs: **Delivery coverage** and **Ratings & reviews** (link straight to it with
-`#ratings`). Every ratings read (every 800 checks, after a full check, and on **Refresh ratings**) adds a row
+The hosted page has three tabs: **Delivery coverage**, **Ratings** and **Reviews** (link straight to one
+with `#ratings` or `#reviews`). Every ratings read (every 800 checks, after a full check, and on **Refresh ratings**) adds a row
 per product to the `rating_history` table, so the database keeps every reading. The site and the Excel
 file's **Ratings history** sheet get one point per product per day: the last reading of that day, by this
 PC's clock. The tab shows each listing's rating, ratings and reviews with the change over 7, 30 or 90 days,
 and charts of the star rating and of the ratings or reviews count. Listings that share one set of Flipkart
 ratings (variants of the same product) are drawn as one line.
+
+Reviews are fetched only by hand: **Fetch new reviews** on the Products page opens each listing's reviews
+page (newest first) and saves the reviews it hasn't seen, then publishes. The first fetch keeps the newest
+10 per listing; later fetches add only new ones, reading up to 3 pages when more than 10 arrived. Variants
+that share one listing's reviews are read once, and listings with no reviews are skipped, so a fetch is a
+few page loads. Reviewer names are never stored; the Reviews tab shows each listing's 1–5★ breakdown and
+the reviews with their stars, variant, city and date, filterable by listing, stars and text. The Excel file
+has a **Reviews** sheet.
 
 ## Moving to an always-on PC
 
