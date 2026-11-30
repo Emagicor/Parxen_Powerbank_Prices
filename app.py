@@ -374,6 +374,7 @@ def product_action(pid, action):
         elif action == "delete":
             con.execute("DELETE FROM products WHERE id=?", (pid,))
             con.execute("DELETE FROM results WHERE product_id=?", (pid,))
+            con.execute("DELETE FROM rating_history WHERE product_id=?", (pid,))
             flash("Product removed.", "info")
         elif action == "rename":
             name = request.form.get("name", "").strip()

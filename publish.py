@@ -38,6 +38,9 @@ def write_files():
                       "n": by_id[q]["n"], "pct": by_id[q]["pct"], "rating": data["ratings"].get(q)}
                      for q, n in data["products"]],
         "pins": [{"pin": p, **data["pin_info"][p], "ok": data["row_ok"][p]} for p in data["pins"]],
+        # rating_history[product_id] = [[day, stars, ratings, reviews, read at], ...], one per day;
+        # the per-read history stays in the office PC's database
+        "rating_history": {str(q): [list(x) for x in pts] for q, pts in data["rating_days"].items()},
         # cells[pincode][product_id] = [status, delivery text, cod, Flipkart location, checked at]
         "cells": {},
     }

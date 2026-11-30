@@ -116,6 +116,14 @@ after every **full check**, after **Refresh ratings**, and on **Publish now**. A
 after the next job. If GitHub has commits this PC doesn't (code pushed from another computer), the app
 rebases its snapshot commit on top and pushes again; on a clash in the data files the local snapshot wins.
 
+The hosted page has two tabs: **Delivery coverage** and **Ratings & reviews** (link straight to it with
+`#ratings`). Every ratings read (every 800 checks, after a full check, and on **Refresh ratings**) adds a row
+per product to the `rating_history` table, so the database keeps every reading. The site and the Excel
+file's **Ratings history** sheet get one point per product per day: the last reading of that day, by this
+PC's clock. The tab shows each listing's rating, ratings and reviews with the change over 7, 30 or 90 days,
+and charts of the star rating and of the ratings or reviews count. Listings that share one set of Flipkart
+ratings (variants of the same product) are drawn as one line.
+
 ## Moving to an always-on PC
 
 1. Install **Python 3.10+** (tick "Add python.exe to PATH") and **Git**.
@@ -134,7 +142,8 @@ rebases its snapshot commit on top and pushes again; on a clash in the data file
 7. Switch the schedule **Off** on the old PC, so only one computer checks Flipkart and pushes.
 
 The database (`data/`) is not in Git. A new PC with no database loads the pincode list, the latest result
-of every cell and the ratings from `site/data/latest.json`, so it carries on where the hosted site is.
+of every cell, the ratings and the daily rating history from `site/data/latest.json`, so it carries on
+where the hosted site is.
 Job history and screenshots don't come across; copy `data\parxen.db` from the old PC (app closed)
 before the first start if you want them.
 

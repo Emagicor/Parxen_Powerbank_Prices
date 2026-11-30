@@ -48,6 +48,18 @@ CREATE TABLE IF NOT EXISTS results (
     error TEXT,
     checked_at TEXT NOT NULL
 );
+-- One row per product each time its Flipkart rating is read (every rating
+-- refresh, so several a day). Kept in full here; the hosted site gets one
+-- point per product per day, the last reading of that day.
+CREATE TABLE IF NOT EXISTS rating_history (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    product_id INTEGER NOT NULL,
+    stars REAL,                    -- NULL while the listing has no ratings
+    ratings INTEGER NOT NULL DEFAULT 0,
+    reviews INTEGER NOT NULL DEFAULT 0,
+    read_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS ix_rating_history ON rating_history(product_id, read_at);
 CREATE INDEX IF NOT EXISTS ix_results_run ON results(run_id);
 CREATE TABLE IF NOT EXISTS settings (
     key TEXT PRIMARY KEY,
@@ -164,6 +176,12 @@ def init_db(seed=True):
                          ("reviews_count", "INTEGER"), ("rating_at", "TEXT")):
             if col not in cols:
                 con.execute(f"ALTER TABLE products ADD COLUMN {col} {ddl}")
+        # Rating history starts from the rating already on each product, so the
+        # first chart has a starting point instead of waiting for the next read.
+        if not con.execute("SELECT 1 FROM rating_history LIMIT 1").fetchone():
+            con.execute("INSERT INTO rating_history(product_id, stars, ratings, reviews, read_at) "
+                        "SELECT id, rating, COALESCE(ratings_count, 0), COALESCE(reviews_count, 0), rating_at "
+                        "FROM products WHERE rating_at IS NOT NULL AND rating_at != ''")
         # Add / refresh the built-in city list once per seed version, so pincodes a
         # user removes later don't come back on every start.
         have = int(con.execute("SELECT value FROM settings WHERE key='seed_version'").fetchone()[0] or 0) \
@@ -209,6 +227,14 @@ def _import_published(con):
                     "rating_at) VALUES (?,?,?,?,?,?,?,?,?)",
                     (p["id"], p["name"], p["url"], extract_pid(p["url"]), now(), r.get("stars"),
                      r.get("ratings"), r.get("reviews"), r.get("at")))
+    # Daily rating history (one reading per product per day) carries over too.
+    known = {str(p["id"]) for p in prods}
+    hist = [(int(q), s, r, v, at) for q, pts in (d.get("rating_history") or {}).items() if q in known
+            for _, s, r, v, at in pts]
+    if hist:
+        con.execute("DELETE FROM rating_history")
+        con.executemany("INSERT INTO rating_history(product_id, stars, ratings, reviews, read_at) "
+                        "VALUES (?,?,?,?,?)", hist)
     for name, url in SEED_PRODUCTS:  # built-in listings that were switched off stay off
         con.execute("INSERT OR IGNORE INTO products(name, url, pid, active, created_at) VALUES (?,?,?,0,?)",
                     (name, url, extract_pid(url), now()))

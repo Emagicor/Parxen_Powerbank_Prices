@@ -33,6 +33,15 @@ def build():
         ratings = {r["id"]: ({"stars": r["rating"], "ratings": r["ratings_count"] or 0,
                               "reviews": r["reviews_count"] or 0, "at": r["rating_at"]}
                              if r.get("rating_at") else None) for r in prod_rows}
+        # rating history, one point per product per day: the last reading of that day
+        rating_days = {}
+        for r in con.execute(
+                "SELECT product_id, day, stars, ratings, reviews, read_at FROM ("
+                " SELECT *, substr(read_at, 1, 10) AS day, ROW_NUMBER() OVER ("
+                "  PARTITION BY product_id, substr(read_at, 1, 10) ORDER BY read_at DESC, id DESC) AS k"
+                " FROM rating_history) WHERE k = 1 ORDER BY product_id, day"):
+            rating_days.setdefault(r["product_id"], []).append(
+                (r["day"], r["stars"], r["ratings"], r["reviews"], r["read_at"]))
         pin_rows = [dict(r) for r in con.execute(f"SELECT * FROM pincodes WHERE active=1 {PIN_ORDER}")]
         rows = [dict(r) for r in con.execute("SELECT * FROM results")]
     pids = {p for p, _, _ in products}
@@ -69,7 +78,7 @@ def build():
             (p, q) in cells and cells[(p, q)]["checked_at"] >= _days_ago(7) for q, _, _ in products)),
     }
     return {"products": [(q, n) for q, n, _ in products], "urls": {q: u for q, _, u in products},
-            "ratings": ratings, "pins": pins, "pin_info": pin_info, "cells": cells, "counts": counts,
+            "ratings": ratings, "rating_days": {q: rating_days.get(q, []) for q in pids}, "pins": pins, "pin_info": pin_info, "cells": cells, "counts": counts,
             "row_ok": row_ok, "col_ok": col_ok, "rows": rows, "by_product": by_product, "kpi": kpi}
 
 
@@ -152,6 +161,21 @@ def workbook_bytes(data):
                     else STATUS_LABEL.get(r[k], r[k]) if k == "status" else r[k] for k, _ in cols])
     for col, w in zip("ABCDEFGHI", (10, 36, 16, 22, 6, 14, 10, 40, 19)):
         ws2.column_dimensions[col].width = w
+
+    ws4 = wb.create_sheet("Ratings history")
+    ws4.append(["Date", "Product", "Stars", "Ratings", "Reviews", "New ratings", "New reviews", "Read at"])
+    for c in ws4[1]:
+        c.font = Font(bold=True)
+    names = dict(data["products"])
+    for q, _ in data["products"]:
+        prev = None
+        for day, stars, ratings, reviews, at in data["rating_days"].get(q, []):
+            ws4.append([day, names[q], stars, ratings, reviews,
+                        ratings - prev[2] if prev else None, reviews - prev[3] if prev else None, at])
+            prev = (day, stars, ratings, reviews)
+    for col, w in zip("ABCDEFGH", (12, 40, 7, 10, 10, 12, 12, 19)):
+        ws4.column_dimensions[col].width = w
+    ws4.freeze_panes = "C2"
     buf = io.BytesIO()
     wb.save(buf)
     return buf.getvalue()

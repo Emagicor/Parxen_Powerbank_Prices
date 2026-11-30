@@ -416,9 +416,12 @@ def refresh_ratings(browser=None, log=print):
                 if r is None:
                     log(f"[ratings] {prod['name']}: no product data on the page, earlier rating kept")
                     continue
+                at = db.now()
                 with db.connect() as con:
                     con.execute("UPDATE products SET rating=?, ratings_count=?, reviews_count=?, rating_at=? "
-                                "WHERE id=?", (*r, db.now(), prod["id"]))
+                                "WHERE id=?", (*r, at, prod["id"]))
+                    con.execute("INSERT INTO rating_history(product_id, stars, ratings, reviews, read_at) "
+                                "VALUES (?,?,?,?,?)", (prod["id"], *r, at))
                 n += 1
                 log(f"[ratings] {prod['name']}: " + (f"{r[0]}★ {r[1]} ratings, {r[2]} reviews" if r[0] else "no ratings yet"))
                 time.sleep(random.uniform(0.8, 2))

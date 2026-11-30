@@ -49,7 +49,7 @@
     return `<span class="st err">${icon('help', 13)}<span>Error</span></span>`;
   }
 
-  function render(d) {
+  function renderCoverage(d, $view) {
     const k = d.kpi, n = d.products.length, pins = d.pins;
     document.title = 'Delivery Coverage';
     const stamp = (d.generated_at || '').slice(0, 10);
@@ -95,7 +95,7 @@
           <span class="cov-bar"><span style="width:${n ? 100 * p.ok / n : 0}%"></span></span></td></tr>`;
     }).join('');
 
-    $app.innerHTML = `
+    $view.innerHTML = `
       <header class="page-head">
         <div>
           <p class="eyebrow">Latest results</p>
@@ -190,6 +190,266 @@
     gaps.addEventListener('change', apply);
     q.addEventListener('input', apply);
     apply();
+  }
+
+  // ---------------------------------------------------------------- tabs
+  const TABS = [['coverage', 'Delivery coverage'], ['ratings', 'Ratings & reviews']];
+  let DATA = null;
+
+  function render(d) {
+    DATA = d;
+    $app.innerHTML = `
+      <nav class="tabs" role="tablist" aria-label="Report">${TABS.map(([id, label]) =>
+        `<a href="#${id}" role="tab" id="tab-${id}" aria-controls="view">${label}</a>`).join('')}</nav>
+      <div id="view" role="tabpanel"></div>`;
+    window.addEventListener('hashchange', show);
+    show();
+  }
+
+  function show() {
+    const tab = location.hash === '#ratings' ? 'ratings' : 'coverage';
+    TABS.forEach(([id]) => document.getElementById('tab-' + id).setAttribute('aria-selected', id === tab));
+    const $view = document.getElementById('view');
+    $view.setAttribute('aria-labelledby', 'tab-' + tab);
+    if (tab === 'ratings') renderRatings(DATA, $view); else renderCoverage(DATA, $view);
+  }
+
+  // ---------------------------------------------------------------- ratings & reviews
+  // The office PC reads every listing's rating several times a day and keeps all of
+  // it; latest.json carries one point per product per day (the last reading of the day).
+  const RANGES = [['7', '7 days'], ['30', '30 days'], ['90', '90 days'], ['all', 'All']];
+  const DAY = 864e5;
+  const dayT = s => { const [y, m, dd] = s.split('-').map(Number); return Date.UTC(y, m - 1, dd); };
+  const fmtDay = (t, year) => new Date(t).toLocaleDateString('en-IN',
+    { day: 'numeric', month: 'short', ...(year ? { year: 'numeric' } : {}), timeZone: 'UTC' });
+  const shortName = s => String(s).replace(/^Parxen\s+/i, '');
+  const fmtNum = v => Number(v || 0).toLocaleString('en-IN');
+  const store = (k, v) => { try { if (v === undefined) return sessionStorage.getItem(k); sessionStorage.setItem(k, v); } catch (e) {} return null; };
+
+  // "20000 mAh 22.5W (A)" + "20000 mAh 22.5W (C)" -> "20000 mAh 22.5W (A) + (C)"
+  function groupName(names) {
+    if (names.length < 2) return names[0];
+    const words = names.map(n => n.split(' '));
+    let k = 0;
+    while (k < words[0].length - 1 && words.every(w => w.length > k + 1 && w[k] === words[0][k])) k++;
+    return words[0].slice(0, k).join(' ') + (k ? ' ' : '') + words.map(w => w.slice(k).join(' ')).join(' + ');
+  }
+
+  function ratingData(d) {
+    const hist = d.rating_history || {};
+    const rows = d.products.map(p => {
+      let pts = (hist[p.id] || []).map(([day, stars, ratings, reviews, at]) => ({ day, t: dayT(day), stars, ratings, reviews, at }));
+      if (!pts.length && p.rating && p.rating.at) {  // snapshot from before rating history existed
+        const r = p.rating, day = r.at.slice(0, 10);
+        pts = [{ day, t: dayT(day), stars: r.stars, ratings: r.ratings, reviews: r.reviews, at: r.at }];
+      }
+      return { p, pts, rated: pts.some(x => x.stars != null) };
+    });
+    // Flipkart shows one set of ratings for all variants of a listing: draw identical
+    // histories once and say which products share them.
+    const groups = new Map();
+    rows.filter(r => r.rated).forEach(r => {
+      const key = JSON.stringify(r.pts.map(x => [x.day, x.stars, x.ratings, x.reviews]));
+      if (!groups.has(key)) groups.set(key, []);
+      groups.get(key).push(r);
+    });
+    const series = [...groups.values()].map((members, i) => ({
+      members, pts: members[0].pts, color: `var(--s${(i % 8) + 1})`,
+      name: groupName(members.map(m => shortName(m.p.name))),
+    }));
+    // rated listings first (in product order), the ones with no ratings yet after them
+    rows.sort((a, b) => (b.rated - a.rated) || (d.products.indexOf(a.p) - d.products.indexOf(b.p)));
+    rows.forEach(r => { r.series = series.find(s => s.members.includes(r)); });
+    const allT = rows.flatMap(r => r.pts.map(x => x.t));
+    return { rows, series, lastT: allT.length ? Math.max(...allT) : null, firstT: allT.length ? Math.min(...allT) : null,
+      lastAt: rows.flatMap(r => r.pts.map(x => x.at || '')).sort().pop() || null };
+  }
+
+  // the reading `range` days before the product's latest one (or its first, if history is shorter)
+  function baseline(pts, range) {
+    const last = pts[pts.length - 1];
+    if (range === 'all') return pts[0];
+    const cut = last.t - Number(range) * DAY;
+    let base = pts[0];
+    for (const x of pts) if (x.t <= cut) base = x;
+    return base;
+  }
+
+  function delta(now, then, key, range, base) {
+    if (!base || then == null || now == null) return '';
+    const per = range === 'all' || base.t > base.lastT - Number(range) * DAY ? `since ${fmtDay(base.t)}` : `in ${range} days`;
+    const dv = key === 'stars' ? Math.round((now - then) * 10) / 10 : now - then;
+    if (!dv) return `<span class="dl">No change ${per}</span>`;
+    const up = dv > 0, txt = key === 'stars' ? `${up ? '▲' : '▼'} ${Math.abs(dv).toFixed(1)}` : `${up ? '+' : '−'}${fmtNum(Math.abs(dv))}`;
+    return `<span class="dl ${up ? 'up' : 'down'}"><b>${txt}</b> ${per}</span>`;
+  }
+
+  function renderRatings(d, $view) {
+    document.title = 'Ratings & Reviews';
+    const R = ratingData(d);
+    let range = store('rtRange') || '30';
+    if (!RANGES.some(([k]) => k === range)) range = '30';
+    const stamp = (d.generated_at || '').slice(0, 10);
+    const days = R.firstT != null ? Math.round((R.lastT - R.firstT) / DAY) + 1 : 0;
+
+    $view.innerHTML = `
+      <header class="page-head">
+        <div>
+          <p class="eyebrow">Flipkart listings</p>
+          <h1>Ratings &amp; reviews</h1>
+          <p class="sub">${R.lastAt ? `Updated ${when(R.lastAt)} · ` : ''}one reading per day, the last of that day${R.firstT != null ? ` · tracked since ${fmtDay(R.firstT, true)}` : ''}</p>
+        </div>
+        <div class="head-actions">
+          <a class="btn primary" href="data/coverage.xlsx" download="parxen_flipkart_coverage_${stamp}.xlsx">${icon('download', 16)} Download Excel</a>
+        </div>
+      </header>
+      <div class="rt-toolbar">
+        <div class="seg" role="group" aria-label="Period">${RANGES.map(([k, label]) =>
+          `<button type="button" data-r="${k}" aria-pressed="${k === range}" class="${k === range ? 'on' : ''}">${label}</button>`).join('')}</div>
+        ${days < 2 ? '<span class="hint">Trend lines fill in as a new reading is added each day.</span>' : ''}
+      </div>
+      <section class="card table-card" id="rtTable"></section>
+      <section class="card panel" style="padding-bottom:6px">
+        <div class="panel-head" style="margin-bottom:0"><div><h2>Trends</h2><p class="sub">Hover or tap a chart to see each day's values</p></div>
+          <ul class="series-legend" aria-label="Legend">${R.series.map(s =>
+            `<li><span class="key" style="background:${s.color}"></span>${esc(s.name)}</li>`).join('')}</ul></div>
+      </section>
+      <div class="trend-grid">
+        <section class="card panel"><h2>Star rating</h2><p class="sub">Average out of 5 on Flipkart</p><div class="chart" id="chStars"></div></section>
+        <section class="card panel">
+          <div class="panel-head" style="margin-bottom:0"><div><h2>Total ratings and reviews</h2><p class="sub">Count shown on Flipkart, cumulative</p></div>
+            <div class="seg" role="group" aria-label="Count">
+              <button type="button" data-m="ratings">Ratings</button><button type="button" data-m="reviews">Reviews</button></div></div>
+          <div class="chart" id="chCounts"></div></section>
+      </div>`;
+
+    const metricBtns = [...$view.querySelectorAll('[data-m]')];
+    let metric = store('rtMetric') === 'reviews' ? 'reviews' : 'ratings';
+
+    function draw() {
+      const from = range === 'all' || R.lastT == null ? -Infinity : R.lastT - Number(range) * DAY;
+      // table
+      const body = R.rows.map(r => {
+        const last = r.pts[r.pts.length - 1];
+        const shared = r.series && r.series.members.length > 1
+          ? `<span class="rt-same">Same ratings as ${r.series.members.filter(m => m !== r).map(m => esc(shortName(m.p.name))).join(', ')}</span>` : '';
+        const name = `<td class="rt-prod"><a href="${esc(r.p.url)}" target="_blank" rel="noopener noreferrer" title="Open on Flipkart">${esc(r.p.name)}</a>${shared}</td>`;
+        if (!last) return `<tr>${name}<td colspan="3" class="muted">Not read yet</td></tr>`;
+        if (!r.rated) return `<tr>${name}<td colspan="3" class="muted">No ratings on Flipkart yet<span class="dl">read ${esc(when(last.at))}</span></td></tr>`;
+        const base = { ...baseline(r.pts, range), lastT: last.t }, same = base.t === last.t;
+        const dl = k => same ? (k === 'stars' ? `<span class="dl">First reading ${fmtDay(last.t)}</span>` : '') : delta(last[k], base[k], k, range, base);
+        return `<tr>${name}
+          <td><span class="rt-val"><span class="rt-star" aria-hidden="true">★</span>${Number(last.stars).toFixed(1)}</span>${dl('stars')}</td>
+          <td><span class="rt-val">${fmtNum(last.ratings)}</span>${dl('ratings')}</td>
+          <td><span class="rt-val">${fmtNum(last.reviews)}</span>${dl('reviews')}</td></tr>`;
+      }).join('');
+      document.getElementById('rtTable').innerHTML = `<table class="tbl rt-tbl">
+        <thead><tr><th scope="col">Product</th><th scope="col">Rating</th><th scope="col">Ratings</th><th scope="col">Reviews</th></tr></thead>
+        <tbody>${body}</tbody></table>`;
+      // charts
+      const cut = s => s.pts.filter(x => x.t >= from && x.stars != null);
+      lineChart(document.getElementById('chStars'), R.series.map(s => ({ ...s, pts: cut(s).map(x => ({ t: x.t, v: x.stars })) })),
+        { fmt: v => v.toFixed(1), stars: true, what: 'Star rating' });
+      lineChart(document.getElementById('chCounts'), R.series.map(s => ({ ...s, pts: cut(s).map(x => ({ t: x.t, v: x[metric] })) })),
+        { fmt: fmtNum, change: true, what: metric === 'ratings' ? 'Total ratings' : 'Total reviews' });
+      metricBtns.forEach(b => { b.classList.toggle('on', b.dataset.m === metric); b.setAttribute('aria-pressed', b.dataset.m === metric); });
+    }
+    $view.querySelectorAll('[data-r]').forEach(b => b.addEventListener('click', () => {
+      range = b.dataset.r; store('rtRange', range);
+      $view.querySelectorAll('[data-r]').forEach(x => { x.classList.toggle('on', x === b); x.setAttribute('aria-pressed', x === b); });
+      draw();
+    }));
+    metricBtns.forEach(b => b.addEventListener('click', () => { metric = b.dataset.m; store('rtMetric', metric); draw(); }));
+    draw();
+  }
+
+  // A small SVG line chart: one line per series on a shared day axis, a crosshair
+  // and tooltip on hover/tap, and the latest value labelled at the end of each line.
+  function niceStep(span, n) {
+    const raw = span / n, p = Math.pow(10, Math.floor(Math.log10(raw))), f = raw / p;
+    return (f <= 1 ? 1 : f <= 2 ? 2 : f <= 5 ? 5 : 10) * p;
+  }
+
+  function lineChart(el, series, opt) {
+    series = series.filter(s => s.pts.length);
+    if (!series.length) { el.innerHTML = '<p class="chart-note">No ratings to chart for this period yet.</p>'; return; }
+    const days = [...new Set(series.flatMap(s => s.pts.map(p => p.t)))].sort((a, b) => a - b);
+    const vals = series.flatMap(s => s.pts.map(p => p.v));
+    let lo = Math.min(...vals), hi = Math.max(...vals), step;
+    if (opt.stars) {
+      lo = Math.max(0, Math.floor((lo - 0.15) * 10) / 10); hi = Math.min(5, Math.ceil((hi + 0.15) * 10) / 10);
+      while (hi - lo < 0.6) { if (lo > 0) lo = Math.round((lo - 0.1) * 10) / 10; if (hi < 5) hi = Math.round((hi + 0.1) * 10) / 10; if (lo <= 0 && hi >= 5) break; }
+      step = hi - lo <= 0.8 ? 0.1 : hi - lo <= 1.6 ? 0.2 : 0.5;
+    } else {
+      const pad = Math.max((hi - lo) * 0.12, Math.max(hi * 0.02, 5));
+      step = niceStep(hi - lo + 2 * pad, 4);
+      lo = Math.max(0, Math.floor((lo - pad) / step) * step); hi = Math.ceil((hi + pad) / step) * step;
+    }
+    const ticks = []; for (let v = lo; v <= hi + step / 2; v += step) ticks.push(Math.round(v * 100) / 100);
+
+    function paint() {
+      const W = Math.max(280, Math.round(el.clientWidth)), H = W < 480 ? 210 : 240;
+      if (el._w === W && el._sig === JSON.stringify([series.map(s => s.pts), opt.what])) return;
+      el._w = W; el._sig = JSON.stringify([series.map(s => s.pts), opt.what]);
+      const yw = Math.max(...ticks.map(t => opt.fmt(t).length)) * 6.6 + 10;
+      const m = { t: 10, r: 46, b: 26, l: yw }, iw = W - m.l - m.r, ih = H - m.t - m.b;
+      const t0 = days[0], t1 = days[days.length - 1];
+      const x = t => t0 === t1 ? m.l + iw / 2 : m.l + (t - t0) / (t1 - t0) * iw;
+      const y = v => m.t + (hi - v) / (hi - lo) * ih;
+      const nX = Math.max(2, Math.floor(iw / 78)), every = Math.max(1, Math.ceil(days.length / nX));
+      const xTicks = days.filter((_, i) => i % every === 0);
+      const showDots = days.length <= 14;
+      let svg = `<svg viewBox="0 0 ${W} ${H}" width="${W}" height="${H}" role="img" aria-label="${esc(opt.what)} by day, ${esc(series.map(s => `${s.name}: ${opt.fmt(s.pts[s.pts.length - 1].v)}`).join('; '))}">`;
+      ticks.forEach(v => {
+        svg += `<line class="${v === lo ? 'base' : 'grid'}" x1="${m.l}" x2="${m.l + iw}" y1="${y(v)}" y2="${y(v)}"/>`;
+        svg += `<text class="ax" x="${m.l - 8}" y="${y(v) + 4}" text-anchor="end">${opt.fmt(v)}</text>`;
+      });
+      xTicks.forEach(t => { svg += `<text class="ax" x="${x(t)}" y="${H - 6}" text-anchor="middle">${fmtDay(t)}</text>`; });
+      series.forEach(s => {
+        const d = s.pts.map((p, i) => `${i ? 'L' : 'M'}${x(p.t).toFixed(1)},${y(p.v).toFixed(1)}`).join('');
+        if (s.pts.length > 1) svg += `<path d="${d}" fill="none" stroke="${s.color}" stroke-width="2" stroke-linejoin="round" stroke-linecap="round"/>`;
+        (showDots ? s.pts : s.pts.slice(-1)).forEach(p =>
+          svg += `<circle cx="${x(p.t)}" cy="${y(p.v)}" r="4" fill="${s.color}" stroke="var(--surface)" stroke-width="2"/>`);
+      });
+      // latest value at the end of each line, nudged apart so labels never overlap
+      const ends = series.map(s => { const p = s.pts[s.pts.length - 1]; return { x: x(p.t), y: y(p.v), txt: opt.fmt(p.v) }; })
+        .sort((a, b) => a.y - b.y);
+      const seen = new Set();
+      ends.forEach((e, i) => { if (i && e.y - ends[i - 1].y < 14 && Math.abs(e.x - ends[i - 1].x) < 40) e.y = ends[i - 1].y + 14; });
+      ends.forEach(e => { const k = `${Math.round(e.x)}|${e.txt}|${Math.round(e.y)}`; if (seen.has(k)) return; seen.add(k);
+        svg += `<text class="end" x="${e.x + 9}" y="${e.y + 4}">${e.txt}</text>`; });
+      svg += `<line class="cross" x1="0" x2="0" y1="${m.t}" y2="${m.t + ih}" visibility="hidden"/><g class="hl"></g>`;
+      svg += `<rect x="${m.l - 6}" y="0" width="${iw + 12}" height="${H}" fill="transparent"/></svg>`;
+      el.innerHTML = svg + '<div class="chart-tip" hidden></div>';
+
+      const $svg = el.querySelector('svg'), cross = $svg.querySelector('.cross'), hl = $svg.querySelector('.hl'), tip = el.querySelector('.chart-tip');
+      const move = ev => {
+        const r = $svg.getBoundingClientRect(), px = (ev.clientX - r.left) * W / r.width;
+        let t = days[0]; days.forEach(dd => { if (Math.abs(x(dd) - px) < Math.abs(x(t) - px)) t = dd; });
+        cross.setAttribute('x1', x(t)); cross.setAttribute('x2', x(t)); cross.setAttribute('visibility', 'visible');
+        let dots = '', rows = '';
+        series.forEach(s => {
+          const i = s.pts.findIndex(p => p.t === t); if (i < 0) return;
+          const p = s.pts[i], prev = s.pts[i - 1];
+          dots += `<circle cx="${x(t)}" cy="${y(p.v)}" r="5" fill="${s.color}" stroke="var(--surface)" stroke-width="2"/>`;
+          const ch = opt.change && prev && p.v !== prev.v ? ` <small>${p.v > prev.v ? '+' : '−'}${fmtNum(Math.abs(p.v - prev.v))}</small>` : '';
+          rows += `<div class="tip-row"><span class="key" style="background:${s.color}"></span><span>${esc(s.name)}</span><b>${opt.fmt(p.v)}</b>${ch}</div>`;
+        });
+        hl.innerHTML = dots;
+        tip.innerHTML = `<div class="tip-day">${fmtDay(t, true)}</div>${rows}`;
+        tip.hidden = false;
+        const scale = r.width / W, tw = tip.offsetWidth, cx = x(t) * scale;
+        tip.style.left = `${Math.max(0, Math.min(r.width - tw, cx > r.width / 2 ? cx - tw - 12 : cx + 12))}px`;
+        tip.style.top = '4px';
+      };
+      const hide = () => { tip.hidden = true; cross.setAttribute('visibility', 'hidden'); hl.innerHTML = ''; };
+      $svg.addEventListener('pointermove', move);
+      $svg.addEventListener('pointerdown', move);
+      $svg.addEventListener('pointerleave', ev => { if (ev.pointerType === 'mouse') hide(); });
+    }
+    el._paint = paint; el._w = null;
+    paint();
+    if (!el._ro && window.ResizeObserver) { el._ro = new ResizeObserver(() => el._paint && el._paint()); el._ro.observe(el); }
   }
 
   fetch('data/latest.json', { cache: 'no-store' })
